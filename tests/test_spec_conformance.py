@@ -14,6 +14,7 @@ from cliff_format import (
     effective_max_width,
     effective_type,
     parse,
+    parse_tolerant,
     serialize,
     validate,
 )
@@ -31,6 +32,100 @@ HEADER = (
 
 def document(*body: str) -> str:
     return HEADER + "\n[video]\ntype: label\n\n<resolution>\n" + "".join(body)
+
+
+def test_icu_plural_without_other_is_an_icu_error() -> None:
+    text = document('source: "S"\ntarget: "{count, plural, one {x}}"\nstatus: final\n')
+    issues = validate(text)
+    assert any(issue.category == "icu" for issue in issues)
+
+
+def test_width_evaluates_the_longest_plural_variant() -> None:
+    text = document(
+        'source: "S"\ntarget: "{count, plural, one {one} other {many many items}}"\nstatus: final\n'
+    ).replace("type: label", "type: label\nmax-width: 10")
+    issues = validate(text, check_width=True)
+    assert any("15 cells" in issue.message for issue in issues)
+
+
+def test_display_width_handles_flags_skin_tones_and_keycaps() -> None:
+    assert _display_cells("🇨🇳") == 2
+    assert _display_cells("👍🏽") == 2
+    assert _display_cells("1️⃣") == 2
+
+
+def test_tolerant_normalizes_an_empty_section_path() -> None:
+    text = HEADER + '\n[]\ntype: label\n\n<A>\nsource: "S"\nstatus: initial\n'
+    parsed, corrections = parse_tolerant(text)
+    assert parsed.groups[0].path == "group"
+    assert any(correction.category == "name-normalized" for correction in corrections)
+
+
+def test_equals_separator_is_a_style_warning() -> None:
+    text = document('source = "S"\nstatus: initial\ntarget: "T"\n')
+    issues = validate(text, style=True)
+    assert any(issue.category == "style" and "field separator" in issue.message for issue in issues)
+
+
+def test_both_layout_candidates_are_reported() -> None:
+    text = document('source: "R"\nstatus: initial\ntarget: "T"\n').replace(
+        "target-language: zh-CN", "target-language: ja-JP"
+    )
+    issues = validate(text, path=Path("ja-JP/settings.zh-CN.cliff"))
+    messages = [issue.message for issue in issues if issue.category == "warning"]
+    assert any("folder layout mismatch" in message for message in messages)
+    assert any("flat layout mismatch" in message for message in messages)
+
+
+def test_unpaired_surrogate_is_rejected() -> None:
+    with pytest.raises(CliffParseError, match="surrogate"):
+        parse(HEADER + '\n[video]\ntype: label\n\n<a>\nsource: "A\ud800B"\nstatus: initial\n')
+
+
+def test_resource_limits_cover_entries_lists_groups_and_bytes() -> None:
+    two_entries = HEADER + (
+        '\n[video]\ntype: label\n\n<a>\nsource: "A"\nstatus: initial\n'
+        '\n<b>\nsource: "B"\nstatus: initial\n'
+    )
+    with pytest.raises(CliffParseError, match="entries"):
+        parse(two_entries, max_entries=1)
+
+    two_references = document('source: "A"\nstatus: initial\nreference: ["a", "b"]\n')
+    with pytest.raises(CliffParseError, match="items"):
+        parse(two_references, max_list_items=1)
+
+    nested_group = HEADER + '\n[a.b]\ntype: label\n\n<a>\nsource: "A"\nstatus: initial\n'
+    with pytest.raises(CliffParseError, match="segments"):
+        parse(nested_group, max_group_segments=1)
+
+    with pytest.raises(CliffParseError, match="bytes"):
+        parse(HEADER, max_bytes=8)
+
+    long_string = document('source: "abcdefgh"\nstatus: initial\n')
+    with pytest.raises(CliffParseError, match="characters"):
+        parse(long_string, max_string_length=4)
+
+    continued = document('source: "abcd"\n  "efgh"\nstatus: initial\n')
+    with pytest.raises(CliffParseError, match="characters"):
+        parse(continued, max_string_length=6)
+
+
+def test_tolerant_collision_can_be_rejected() -> None:
+    text = HEADER + (
+        '\n[video]\ntype: label\n\n<a>\nsource: "A"\nstatus: initial\n'
+        '\n<a>\nsource: "B"\nstatus: initial\n'
+    )
+    with pytest.raises(CliffParseError, match="duplicate"):
+        parse(text, tolerant=True, on_id_collision="error")
+
+
+def test_strict_rejects_whitespace_inside_section_brackets() -> None:
+    text = HEADER + '\n[ video ]\ntype: label\n\n<a>\nsource: "A"\nstatus: initial\n'
+    with pytest.raises(CliffParseError):
+        parse(text)
+    parsed, corrections = parse_tolerant(text)
+    assert parsed.groups[0].path == "video"
+    assert any(correction.category == "name-normalized" for correction in corrections)
 
 
 def errors_of(text: str, **kwargs: object) -> list[str]:
@@ -265,10 +360,10 @@ def test_max_width_is_checked_against_the_rendered_target() -> None:
 # Specification 13 / 20 - variants and extensions
 
 
-def test_standard_variant_without_entries_warns() -> None:
+def test_standard_variant_without_entries_is_an_error() -> None:
     text = HEADER + "\n[video]\ntype: label\n"
-    warnings = [i.message for i in validate(text) if i.category == "warning"]
-    assert "standard variant file has no entries" in warnings
+    errors = [i.message for i in validate(text) if i.category == "semantic"]
+    assert "standard variant file has no entries" in errors
 
 
 def test_extension_fields_warn_and_round_trip_verbatim() -> None:

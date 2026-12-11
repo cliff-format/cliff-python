@@ -23,7 +23,7 @@ from .converter import (
     to_xliff,
     to_yaml,
 )
-from .errors import CliffError, CliffParseError, UnsupportedSpecVersion
+from .errors import CliffError, CliffParseError, CliffValidationError, UnsupportedSpecVersion
 from .identifiers import (
     Correction,
     is_name,
@@ -55,6 +55,7 @@ __all__ = [
     "CliffDocument",
     "CliffError",
     "CliffParseError",
+    "CliffValidationError",
     "Correction",
     "EMOTION_TAGS",
     "Entry",
