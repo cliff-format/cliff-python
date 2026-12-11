@@ -16,7 +16,7 @@ from __future__ import annotations
 import pytest
 
 from cliff_format import parse, parse_tolerant, serialize, validate
-from cliff_format.errors import CliffParseError
+from cliff_format.errors import CliffParseError, CliffValidationError
 
 HEADER = (
     "CLIFF 1.1\n"
@@ -86,12 +86,11 @@ def test_bare_comma_series_becomes_a_multi_item_list() -> None:
     assert corrections[0].after == "[calm, neutral]"
 
 
-def test_nested_list_is_flattened() -> None:
+def test_nested_list_is_refused() -> None:
     text = document("reference: [[\"a\"], [\"b\"]]\n")
     assert_strict_rejects(text)
-    parsed, corrections = parse_tolerant(text)
-    assert parsed.groups[0].entries[0].reference == ["a", "b"]
-    assert "list-shape" in categories(corrections)
+    with pytest.raises(CliffParseError):
+        parse_tolerant(text)
 
 
 # --- C.2.2 a repeated field -------------------------------------------------
@@ -148,7 +147,10 @@ def test_repeated_field_reports_every_line() -> None:
     ],
 )
 def test_quoted_tag_is_unwrapped(body: str, attr: str, expected: str) -> None:
-    text = document(body, entry='<A>\nsource: "S"\n')
+    entry = '<A>\nsource: "S"\ntarget: "T"\n'
+    if attr == "type":
+        entry += "status: initial\n"
+    text = document(body, entry=entry)
     assert_strict_rejects(text)
     parsed, corrections = parse_tolerant(text)
     assert getattr(parsed.groups[0].entries[0], attr) == expected
@@ -163,11 +165,11 @@ def test_quoted_list_item_in_emotion() -> None:
     assert "tag-quote" in categories(corrections)
 
 
-def test_tag_casing_is_folded_only_to_a_vocabulary_word() -> None:
+def test_tag_casing_is_not_folded() -> None:
     text = document("status: Final\n", entry='<A>\nsource: "S"\n')
-    parsed, corrections = parse_tolerant(text)
-    assert parsed.groups[0].entries[0].status == "final"
-    assert "casing" in categories(corrections)
+    with pytest.raises(CliffParseError) as excinfo:
+        parse_tolerant(text)
+    assert excinfo.value.category == "vocabulary"
 
 
 def test_a_tag_that_is_not_a_vocabulary_word_is_still_an_error() -> None:
@@ -307,6 +309,7 @@ def test_normalization_collision_is_also_disambiguated() -> None:
         'source: "A"\nstatus: initial\n',
         '\n<Save & Load>\nsource: "B"\nstatus: initial\n'
         '\n<Save/Load>\nsource: "C"\nstatus: initial\n',
+        entry='<Resolution>\n',
     )
     parsed, corrections = parse_tolerant(text)
     assert [e.id for e in parsed.groups[0].entries] == [
@@ -370,13 +373,11 @@ def test_version_line_is_not_guessed_from_content() -> None:
         parse(document("").replace("CLIFF 1.1", "CLIFF 2.0"), tolerant=True)
 
 
-def test_missing_version_line_is_reported_not_guessed() -> None:
+def test_missing_version_line_is_refused() -> None:
     text = HEADER[len("CLIFF 1.1\n") :] + "\n[Video]\ntype: label\n\n" + ENTRY
     assert_strict_rejects(text)
-    parsed, corrections = parse_tolerant(text)
-    assert parsed.spec_version == "1.1"
-    assert "version" in categories(corrections)
-    assert corrections[0].line == 0
+    with pytest.raises(CliffParseError):
+        parse_tolerant(text)
 
 
 # --- C.2.7 a quoted key -----------------------------------------------------
@@ -460,34 +461,31 @@ def test_quoted_key_does_not_steal_a_continuation_line() -> None:
 )
 def test_missing_required_fields_are_not_repaired(body: str) -> None:
     text = document("", entry="<A>\n" + body)
-    parsed, _ = parse_tolerant(text)
-    issues = validate(serialize(parsed), tolerant=False)
-    assert [i for i in issues if i.category == "semantic"], (
-        "a missing required field must still be reported, never invented"
-    )
+    with pytest.raises(CliffValidationError):
+        parse_tolerant(text)
 
 
 def test_missing_type_is_not_invented() -> None:
     text = HEADER + '\n[Video]\n\n<A>\nsource: "S"\nstatus: initial\n'
-    parsed, _ = parse_tolerant(text)
-    assert parsed.groups[0].entries[0].type is None
-    issues = validate(serialize(parsed))
-    assert any("missing required field 'type'" in i.message for i in issues)
+    with pytest.raises(CliffValidationError) as excinfo:
+        parse_tolerant(text)
+    assert any("type" in issue.message for issue in excinfo.value.issues)
 
 
 def test_unbalanced_icu_is_not_repaired() -> None:
     text = document('target: "a {b"\n')
-    parsed, _ = parse_tolerant(text)
-    issues = validate(serialize(parsed))
-    assert any(i.category == "icu" for i in issues)
+    with pytest.raises(CliffValidationError) as excinfo:
+        parse_tolerant(text)
+    assert any(issue.category == "icu" for issue in excinfo.value.issues)
 
 
 def test_status_target_contradiction_is_not_repaired() -> None:
     """Only the failing half of the status/target rule is reported."""
     # reviewed without a target: the contradiction exists and is reported.
     missing = document('status: reviewed\n', entry='<A>\nsource: "S"\n')
-    parsed, _ = parse_tolerant(missing)
-    assert any("requires a target" in i.message for i in validate(serialize(parsed)))
+    with pytest.raises(CliffValidationError) as excinfo:
+        parse_tolerant(missing)
+    assert any("requires a target" in issue.message for issue in excinfo.value.issues)
 
     # reviewed with a target: nothing to report, and nothing invented either.
     contradiction = document("", entry='<B>\nsource: "S"\ntarget: "t"\nstatus: reviewed\n')
@@ -520,6 +518,18 @@ def test_malformed_lines_are_rejected_not_discarded(line: str) -> None:
 def test_unknown_non_extension_key_is_an_error() -> None:
     with pytest.raises(CliffParseError, match="unknown entry key"):
         parse(document('nickname: "x"\n'), tolerant=True)
+
+
+def test_validate_tolerant_returns_issues_instead_of_raising() -> None:
+    text = document('target: "t"\n', entry='<A>\n')
+    issues = validate(text, tolerant=True)
+    assert any(issue.category == "semantic" for issue in issues)
+
+
+def test_validate_tolerant_reports_corrections() -> None:
+    text = document('emotion: objective\n')
+    issues = validate(text, tolerant=True)
+    assert any(issue.category == "correction" for issue in issues)
 
 
 # --- C.6 the output guarantee ----------------------------------------------

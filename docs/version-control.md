@@ -34,12 +34,12 @@ changelog.
 Format:
 
 ~~~text
-[AI] type(scope): English description
+type(scope): English description
 
 English body explaining why and what changed.
 ~~~
 
-- `[AI]` is optional. It is required for AI-generated or automated commits.
+- Do not add an `[AI]` prefix.
 - `type` is one of: `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `style`,
   `chore`, `build`, `ci`, `revert`.
 - The description is imperative English, at most 72 characters, and does not end with a period.
@@ -61,10 +61,16 @@ English body explaining why and what changed.
 2. On `dev`, update the version, `CHANGELOG.md` and release notes.
 3. Run `ruff check src tests`, `mypy`, `pytest` and
    `python tools/regenerate_examples.py --check`.
-4. Commit with `[AI] build(release): prepare vX.Y.Z`.
+4. Commit with `build(release): prepare vX.Y.Z`.
 5. Open a release pull request from `dev` to `main` and merge it with a merge commit.
 6. On `main`, create the annotated tag `vX.Y.Z` and publish a GitHub Release. The publish
    workflow uploads to PyPI through Trusted Publishing.
+
+The `cliff-python` project on PyPI is owned by the `cliff-format` organization. Organization
+owners manage the Trusted Publisher, teams and collaborators; project access is granted through
+the organization rather than through individual owners. TestPyPI is a separate service without
+organization accounts, so its `cliff-python` project stays with the individual maintainer and is
+used only for pre-release checks.
 
 ## 5. Enforcement
 
