@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, TypedDict
 
-from .errors import CliffParseError, UnsupportedSpecVersion
+from .errors import CliffParseError, CliffValidationError, UnsupportedSpecVersion
 from .identifiers import (
     Correction,
     is_name,
@@ -20,10 +20,9 @@ from .vocabulary import (
     STATUS_TAGS,
     TYPE_TAGS,
     VARIANT_TAGS,
-    canonical_case,
 )
 
-VERSION_RE = re.compile(r"^\s*CLIFF\s+(1\.0|1\.1)\s*$")
+VERSION_RE = re.compile(r"^[ \t]*CLIFF (1\.0|1\.1)[ \t]*$")
 #: A line that announces CLIFF with a number, but one this implementation does
 #: not implement. Kept separate so the diagnostic can name the supported set.
 UNSUPPORTED_VERSION_RE = re.compile(r"^\s*CLIFF\s+(\S+)\s*$", re.IGNORECASE)
@@ -38,9 +37,6 @@ SUPPORTED_VERSIONS = ("1.0", "1.1")
 
 #: The canonical version line a serializer writes for a new document.
 CANONICAL_VERSION = "1.1"
-
-#: The default version assumed by tolerant parsing when no version line exists.
-TOLERANT_ASSUMED_VERSION = "1.1"
 
 HEADER_KEYS = {
     "namespace",
@@ -95,12 +91,20 @@ _LIST_HINTS = {
 DEFAULT_MAX_LINES = 1_000_000
 DEFAULT_MAX_LINE_LENGTH = 1 << 20  # 1 MiB
 DEFAULT_MAX_STRING_LENGTH = 1 << 20  # 1 MiB
+DEFAULT_MAX_BYTES = 16 * 1024 * 1024  # 16 MiB
+DEFAULT_MAX_GROUP_SEGMENTS = 64
+DEFAULT_MAX_LIST_ITEMS = 10_000
+DEFAULT_MAX_ENTRIES = 1_000_000
 
 #: The resource limits accepted by :func:`parse` and :func:`load`.
 class Limits(TypedDict, total=False):
+    max_bytes: int
     max_lines: int
     max_line_length: int
     max_string_length: int
+    max_group_segments: int
+    max_list_items: int
+    max_entries: int
 
 
 def _marker_begins_with_identifier(content: str) -> bool:
@@ -128,7 +132,10 @@ def _marker_begins_with_identifier(content: str) -> bool:
 
 def _path_begins_with_identifier(content: str) -> bool:
     """The same test for the first segment of a group path (specification C.2.5)."""
-    return _marker_begins_with_identifier(content)
+    text = content.strip()
+    if not text:
+        return True
+    return is_name(text[0])
 
 
 def _normalize_lines(text: str) -> list[str]:
@@ -251,7 +258,8 @@ def _parse_field_line(line: str) -> tuple[str, str]:
     value = line[idx + 1 :].strip()
     if not is_name(key):
         raise CliffParseError(
-            f"invalid field name '{key}' (a name is one or more of A-Z a-z 0-9 _ -)"
+            f"invalid field name '{key}' (a name is one or more of A-Z a-z 0-9 _ -)",
+            category="id",
         )
     return key, value
 
@@ -325,6 +333,8 @@ def _parse_list(text: str, key: str) -> list[str]:
         raise CliffParseError("unclosed list (closing bracket must be on the same line)")
     body = text[1:-1].strip()
     if not body:
+        if key == "emotion":
+            raise CliffParseError("emotion must contain at least one tag")
         return []
     items: list[str] = []
     for part in _split_list_items(body):
@@ -337,6 +347,15 @@ def _parse_list(text: str, key: str) -> list[str]:
             if not _starts_quote(part):
                 raise CliffParseError(f"{key} list items must be quoted strings")
             items.append(_unquote_exactly(part))
+        elif key == "extension":
+            if _starts_quote(part):
+                items.append(_unquote_exactly(part))
+            elif part.isdigit() or is_name(part) or LANG_RE.match(part):
+                items.append(part)
+            else:
+                raise CliffParseError(
+                    f"'{part}' is not a valid string, integer, name, or language tag"
+                )
         elif key == "emotion":
             items.append(_parse_tag(part, "emotion"))
         elif _starts_quote(part):
@@ -378,7 +397,8 @@ def _parse_scalar(text: str, key: str) -> Any:
     if key in NAME_KEYS:
         if not is_name(text):
             raise CliffParseError(
-                f"'{text}' is not a valid name (one or more of A-Z a-z 0-9 _ -)"
+                f"'{text}' is not a valid name (one or more of A-Z a-z 0-9 _ -)",
+                category="id",
             )
         return text
     if key in INT_KEYS:
@@ -504,24 +524,15 @@ def _tolerant_tag(text: str, key: str, line: int, corrections: list[Correction])
         )
         text = unquoted
     allowed = TAG_VOCABULARIES.get(key)
-    if is_tag(text) or (allowed is not None and text.lower() in allowed):
-        folded = canonical_case(text, allowed) if allowed is not None else None
-        if folded is not None and folded != text:
-            _tolerant_correction(
-                corrections,
-                line,
-                "casing",
-                f"{key}: folded a tag to its lowercase spelling",
-                before=text,
-                after=folded,
-            )
-            return folded
-        return text
-    if allowed is not None and text.lower() not in allowed:
+    if allowed is not None:
+        if is_tag(text) and text in allowed:
+            return text
         raise CliffParseError(
             f"{key}: invalid tag '{text}'; allowed: {', '.join(sorted(allowed))}",
             category="vocabulary",
         )
+    if is_tag(text) or LANG_RE.match(text):
+        return text
     raise CliffParseError(f"{text!r} is not a valid tag (lowercase kebab-case required)")
 
 
@@ -531,6 +542,14 @@ def _tolerant_list_item(part: str, key: str, line: int, corrections: list[Correc
         if not _starts_quote(part):
             raise CliffParseError(f"{key} list items must be quoted strings")
         return _unquote_exactly(part)
+    if key == "extension":
+        if _starts_quote(part):
+            return _unquote_exactly(part)
+        if part.isdigit() or is_name(part) or LANG_RE.match(part):
+            return part
+        raise CliffParseError(
+            f"'{part}' is not a valid string, integer, name, or language tag"
+        )
     if key == "emotion" or not _starts_quote(part):
         return _tolerant_tag(part, "emotion" if key == "emotion" else key, line, corrections)
     return _unquote_exactly(part)
@@ -549,6 +568,8 @@ def _tolerant_list(text: str, key: str, line: int, corrections: list[Correction]
         raise CliffParseError("unclosed list (closing bracket must be on the same line)")
     body = text[1:-1].strip()
     if not body:
+        if key == "emotion":
+            raise CliffParseError("emotion must contain at least one tag")
         return []
     items: list[str] = []
     for part in _split_list_items(body):
@@ -556,16 +577,7 @@ def _tolerant_list(text: str, key: str, line: int, corrections: list[Correction]
         if not part:
             raise CliffParseError("empty list item")
         if part.startswith("["):
-            _tolerant_correction(
-                corrections,
-                line,
-                "list-shape",
-                f"{key}: flattened a nested list",
-                before=part,
-                after=part.strip("[]"),
-            )
-            items.extend(_tolerant_list(part, key, line, corrections))
-            continue
+            raise CliffParseError(f"{key}: nested lists are not allowed")
         items.append(_tolerant_list_item(part, key, line, corrections))
     return items
 
@@ -599,6 +611,23 @@ def _tolerant_value(text: str, key: str, line: int, corrections: list[Correction
         return items
     if key in TAG_KEYS:
         return _tolerant_tag(text, key, line, corrections)
+    if key in NAME_KEYS:
+        if _starts_quote(text):
+            raise CliffParseError(
+                f"{key} is not a string field; remove the quotes.",
+                category="id",
+            )
+        normalized = normalize_identifier(text, kind=key)
+        if normalized != text:
+            _tolerant_correction(
+                corrections,
+                line,
+                "name-normalized",
+                f"normalized {key}",
+                before=text,
+                after=normalized,
+            )
+        return normalized
     return _parse_scalar(text, key)
 
 
@@ -623,21 +652,35 @@ def _tolerant_merge(
         _append_list(container, key, parsed)
         return
     if isinstance(parsed, str) and isinstance(current, str) and current:
-        _tolerant_correction(
-            corrections,
-            line,
-            "field-repeat",
-            f"{key}: concatenated a repeated string field (C-style, no inserted character)",
-            before=current,
-            after=current + parsed,
+        if key in STRING_KEYS:
+            _tolerant_correction(
+                corrections,
+                line,
+                "field-repeat",
+                f"{key}: concatenated a repeated string field (C-style, no inserted character)",
+                before=current,
+                after=current + parsed,
+            )
+            _set_multiline_string(container, key, parsed)
+            return
+        raise CliffParseError(
+            f"{key}: a repeated tag is not a tolerant relaxation",
+            line=line,
+            category="semantic",
         )
-        _set_multiline_string(container, key, parsed)
+    if current is None or current == "":
+        _assign(container, key, parsed)
         return
-    # Nothing to merge (an empty or absent previous value): keep the new one.
-    _assign(container, key, parsed)
+    raise CliffParseError(
+        f"{key}: a repeated non-string, non-list field is not a tolerant relaxation",
+        line=line,
+        category="semantic",
+    )
 
 
 def _current_value(container: Any, key: str) -> Any:
+    if key.startswith("x-"):
+        return container.extensions.get(key)
     if isinstance(container, Header):
         if key == "dependency":
             return list(container.dependency)
@@ -784,6 +827,9 @@ def _assign_entry(entry: Entry, key: str, value: str) -> None:
 
 def _assign(container: Any, key: str, parsed: Any) -> None:
     """Install an already-parsed value into its container."""
+    if key.startswith("x-"):
+        container.extensions[key] = parsed
+        return
     if isinstance(container, Header):
         _set_header_value(container, key, parsed)
     elif isinstance(container, Group):
@@ -817,12 +863,22 @@ def _assign(container: Any, key: str, parsed: Any) -> None:
 
 
 def _check_limits(
+    text: str,
     lines: list[str],
     *,
+    max_bytes: int,
     max_lines: int,
     max_line_length: int,
 ) -> None:
     """Enforce the document-level resource limits of specification 19."""
+    if max_bytes > 0:
+        size = len(text.encode("utf-8", "surrogatepass"))
+        if size > max_bytes:
+            raise CliffParseError(
+                f"document is {size} bytes, which exceeds the limit of {max_bytes}",
+                line=1,
+                category="semantic",
+            )
     if len(lines) > max_lines:
         raise CliffParseError(
             f"document has {len(lines)} lines, which exceeds the limit of {max_lines}",
@@ -837,6 +893,25 @@ def _check_limits(
                 text=line[:120],
                 category="semantic",
             )
+        offset = 0
+        while offset < len(line):
+            codepoint = ord(line[offset])
+            if 0xD800 <= codepoint <= 0xDBFF:
+                if offset + 1 < len(line) and 0xDC00 <= ord(line[offset + 1]) <= 0xDFFF:
+                    offset += 2
+                    continue
+                raise CliffParseError(
+                    "the document contains an unpaired high surrogate",
+                    line=idx,
+                    category="syntax",
+                )
+            if 0xDC00 <= codepoint <= 0xDFFF:
+                raise CliffParseError(
+                    "the document contains an unpaired low surrogate",
+                    line=idx,
+                    category="syntax",
+                )
+            offset += 1
 
 
 def _split_version_line(idx: int, raw: str, body: str) -> str:
@@ -896,15 +971,54 @@ def _check_string_length(value: str, line: int, limit: int) -> None:
         )
 
 
+def _check_group_segments(path: str, line: int, limit: int) -> None:
+    segments = path.count(".") + 1
+    if segments > limit:
+        raise CliffParseError(
+            f"group path '[{path}]' has {segments} segments, which exceeds the limit "
+            f"of {limit}",
+            line=line,
+            category="semantic",
+        )
+
+
+def _check_field_limits(
+    container: Any,
+    key: str,
+    line: int,
+    max_string_length: int,
+    max_list_items: int,
+) -> None:
+    value = _current_value(container, key)
+    if isinstance(value, str):
+        _check_string_length(value, line, max_string_length)
+        return
+    if isinstance(value, list):
+        if len(value) > max_list_items:
+            raise CliffParseError(
+                f"{key} has {len(value)} items, which exceeds the limit of {max_list_items}",
+                line=line,
+                category="semantic",
+            )
+        for item in value:
+            _check_string_length(item, line, max_string_length)
+
+
 def parse(
     text: str,
     *,
     path: str | Path | None = None,
     tolerant: bool = False,
+    check_semantics: bool = True,
+    on_id_collision: str = "disambiguate",
     corrections: list[Correction] | None = None,
+    max_bytes: int = DEFAULT_MAX_BYTES,
     max_lines: int = DEFAULT_MAX_LINES,
     max_line_length: int = DEFAULT_MAX_LINE_LENGTH,
     max_string_length: int = DEFAULT_MAX_STRING_LENGTH,
+    max_group_segments: int = DEFAULT_MAX_GROUP_SEGMENTS,
+    max_list_items: int = DEFAULT_MAX_LIST_ITEMS,
+    max_entries: int = DEFAULT_MAX_ENTRIES,
 ) -> CliffDocument:
     """Parse CLIFF text into a :class:`CliffDocument`.
 
@@ -914,20 +1028,29 @@ def parse(
     applied instead, and every repair is recorded — pass a list as
     ``corrections`` to collect them, or read ``document.corrections``. The
     tolerant path never guesses missing data, vocabulary, or structure: the
-    situations listed in Appendix C.5 still raise.
-
-    Semantic validation is intentionally separate; use
-    :func:`cliff_format.validate` for the full validator.
+    situations listed in Appendix C.5 still raise after the repairs are applied,
+    as a :class:`CliffValidationError` with every issue. Pass
+    ``check_semantics=False`` for the low-level path used by
+    :func:`cliff_format.validate`.
     """
     doc = CliffDocument(path=Path(path) if path is not None else None)
     collected: list[Correction] = corrections if corrections is not None else []
     doc.corrections = collected
+    if on_id_collision not in ("disambiguate", "error"):
+        raise ValueError("on_id_collision must be 'disambiguate' or 'error'")
     lines = _normalize_lines(text)
-    _check_limits(lines, max_lines=max_lines, max_line_length=max_line_length)
+    _check_limits(
+        text,
+        lines,
+        max_bytes=max_bytes,
+        max_lines=max_lines,
+        max_line_length=max_line_length,
+    )
 
     seen_version = False
     current_group: Group | None = None
     current_entry: Entry | None = None
+    entry_count = 0
     last_container: Any = None
     last_key: str | None = None
     seen_header: set[str] = set()
@@ -965,20 +1088,22 @@ def parse(
 
         section = SECTION_RE.match(line)
         if section and tolerant and not _path_begins_with_identifier(section.group(1)):
-            # Not a section line at all (specification C.2.5): C.5 rejects it with a
-            # located error rather than a group being manufactured out of markup. The
-            # line is reported as what it is - neither a field, a section nor an entry
-            # marker - instead of being handed to the continuation handling, whose
-            # "continuation line does not match the previous field's type" would name
-            # a problem the document does not have.
-            raise CliffParseError(
-                "expected 'key: value' or 'key = value' field",
-                line=idx,
-                category="syntax",
-                text=raw,
-            )
+            if not (last_container is not None and last_key in LIST_KEYS):
+                # Not a section line at all (specification C.2.5): C.5 rejects it with a
+                # located error rather than a group being manufactured out of markup. The
+                # line is reported as what it is - neither a field, a section nor an entry
+                # marker - instead of being handed to the continuation handling, whose
+                # "continuation line does not match the previous field's type" would name
+                # a problem the document does not have.
+                raise CliffParseError(
+                    "expected 'key: value' or 'key = value' field",
+                    line=idx,
+                    category="syntax",
+                    text=raw,
+                )
+            section = None
         if section:
-            group_path = section.group(1).strip()
+            group_path = section.group(1)
             if tolerant:
                 original = group_path
                 group_path = _tolerant_identifier_path(
@@ -1006,8 +1131,16 @@ def parse(
                         text=raw,
                     )
             if _valid_group_path(group_path):
+                _check_group_segments(group_path, idx, max_group_segments)
                 if group_path in seen_paths:
                     if tolerant:
+                        if on_id_collision == "error":
+                            raise CliffParseError(
+                                f"duplicate section path '[{group_path}]'",
+                                line=idx,
+                                category="id",
+                                text=raw,
+                            )
                         base = group_path
                         group_path = unique_identifier(group_path, seen_paths)
                         _tolerant_correction(
@@ -1090,6 +1223,13 @@ def parse(
                 )
             if entry_id in seen_entry_ids:
                 if tolerant:
+                    if on_id_collision == "error":
+                        raise CliffParseError(
+                            f"duplicate entry id '<{entry_id}>'",
+                            line=idx,
+                            category="id",
+                            text=raw,
+                        )
                     base = entry_id
                     entry_id = unique_identifier(entry_id, seen_entry_ids)
                     _tolerant_correction(
@@ -1110,8 +1250,24 @@ def parse(
             current_entry = Entry(id=entry_id, line=idx)
             assert current_group is not None
             current_group.entries.append(current_entry)
+            entry_count += 1
+            if entry_count > max_entries:
+                raise CliffParseError(
+                    f"document has {entry_count} entries, which exceeds the limit "
+                    f"of {max_entries}",
+                    line=idx,
+                    category="semantic",
+                    text=raw,
+                )
             canonical = doc.canonical_id(current_group, current_entry)
             if canonical in seen_canonical and tolerant:
+                if on_id_collision == "error":
+                    raise CliffParseError(
+                        f"duplicate canonical id '{canonical}'",
+                        line=idx,
+                        category="id",
+                        text=raw,
+                    )
                 base_id = current_entry.id
                 current_entry.id = unique_identifier(base_id, seen_entry_ids)
                 _tolerant_correction(
@@ -1149,6 +1305,9 @@ def parse(
                         else _parse_list(stripped, last_key)
                     )
                 _append_list(last_container, last_key, items)
+                _check_field_limits(
+                    last_container, last_key, idx, max_string_length, max_list_items
+                )
                 continue
             if _starts_quote(stripped) or stripped.startswith("["):
                 raise CliffParseError(
@@ -1223,6 +1382,7 @@ def parse(
                 else:
                     assert current_group is not None
                     _assign_group(current_group, key, value_text)
+            _check_field_limits(container, key, idx, max_string_length, max_list_items)
             last_container = container
             last_key = key
             continue
@@ -1250,23 +1410,35 @@ def parse(
             seen.add(key)
             with _located(idx, raw):
                 _assign(container, key, parsed)
+        _check_field_limits(container, key, idx, max_string_length, max_list_items)
         last_container = container
         last_key = key
 
     if not seen_version:
-        if not tolerant:
-            raise CliffParseError("empty file")
-        _tolerant_correction(
-            collected,
-            0,
-            "version",
-            "no version line found; assumed the current specification version",
-            before="",
-            after=f"CLIFF {TOLERANT_ASSUMED_VERSION}",
+        raise CliffParseError(
+            "the CLIFF version line is required; a missing version line is not a "
+            "tolerant relaxation",
+            line=0,
+            category="syntax",
         )
-        doc.spec_version = TOLERANT_ASSUMED_VERSION
 
+    if tolerant and check_semantics:
+        _validate_tolerant_document(doc, collected)
     return doc
+
+
+def _validate_tolerant_document(
+    document: CliffDocument,
+    corrections: list[Correction],
+) -> None:
+    """Enforce Appendix C.6: a repaired document must be strictly valid."""
+    from .validator import ADVISORY_CATEGORIES, validate_document
+
+    issues = validate_document(document)
+    errors = [issue for issue in issues if issue.category not in ADVISORY_CATEGORIES]
+    if not errors:
+        return
+    raise CliffValidationError(errors, corrections)
 
 
 def _tolerant_identifier_path(
@@ -1307,6 +1479,18 @@ def load(
 ) -> CliffDocument:
     """Read and parse a ``.cliff`` file from disk."""
     p = Path(path)
+    max_bytes = limits.get("max_bytes", DEFAULT_MAX_BYTES)
+    if max_bytes > 0:
+        try:
+            size = p.stat().st_size
+        except OSError:
+            size = 0
+        if size > max_bytes:
+            raise CliffParseError(
+                f"document is {size} bytes, which exceeds the limit of {max_bytes}",
+                line=1,
+                category="semantic",
+            )
     try:
         text = p.read_text(encoding="utf-8")
     except UnicodeDecodeError as exc:
