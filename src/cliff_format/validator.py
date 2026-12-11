@@ -53,6 +53,221 @@ STYLE_KEBAB_GROUP_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 STYLE_PASCAL_GROUP_RE = re.compile(r"^[A-Z][A-Za-z0-9]*$")
 
 
+FORMATTER_TYPES = frozenset(
+    {
+        "number",
+        "date",
+        "time",
+        "duration",
+        "spellout",
+        "ordinal",
+        "compact",
+        "skeleton",
+        "currency",
+        "percent",
+    }
+)
+PLURAL_SELECTORS = frozenset({"zero", "one", "two", "few", "many", "other"})
+
+
+def _looks_like_mf2(text: str) -> bool:
+    return any(marker in text for marker in ("{{", ".match", ".input", ".local"))
+
+
+def _find_matching_brace(text: str, open_index: int, end: int) -> int:
+    depth = 0
+    index = open_index
+    while index < end:
+        if text[index] == "\\":
+            index += 2
+            continue
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return -1
+
+
+def _find_double_brace_close(text: str, start: int) -> int:
+    index = start
+    while index + 1 < len(text):
+        if text[index] == "\\":
+            index += 2
+            continue
+        if text[index] == "}" and text[index + 1] == "}":
+            return index
+        index += 1
+    return -1
+
+
+def _split_top_level(text: str, separator: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    index = 0
+    while index < len(text):
+        character = text[index]
+        if character == "\\":
+            index += 2
+            continue
+        if character == "{":
+            depth += 1
+        elif character == "}":
+            depth -= 1
+        elif character == separator and depth == 0:
+            parts.append(text[start:index])
+            start = index + 1
+        index += 1
+    parts.append(text[start:])
+    return parts
+
+
+def _validate_mf1_sequence(text: str, start: int, end: int) -> str | None:
+    index = start
+    while index < end:
+        if text[index] == "\\":
+            index += 2
+            continue
+        if text[index] != "{":
+            index += 1
+            continue
+        close = _find_matching_brace(text, index, end)
+        if close < 0:
+            return "unclosed ICU placeholder"
+        error = _validate_mf1_expression(text[index + 1 : close])
+        if error is not None:
+            return error
+        index = close + 1
+    return None
+
+
+def _validate_mf1_expression(content: str) -> str | None:
+    if content.strip() == "":
+        return "empty ICU placeholder"
+    parts = _split_top_level(content, ",")
+    if parts[0].strip() == "":
+        return "ICU placeholder has no argument"
+    if len(parts) == 1:
+        return None
+    kind = parts[1].strip()
+    if kind == "":
+        return "ICU placeholder has no type"
+    if kind == "choice":
+        return None
+    if kind in ("plural", "selectordinal", "select"):
+        if len(parts) < 3:
+            return f"{kind} has no branches"
+        return _validate_branches(",".join(parts[2:]), kind)
+    if kind not in FORMATTER_TYPES:
+        return f"unknown ICU argument type '{kind}'"
+    return None
+
+
+def _validate_branches(text: str, kind: str) -> str | None:
+    index = 0
+    has_branch = False
+    has_other = False
+    while index < len(text):
+        while index < len(text) and text[index].isspace():
+            index += 1
+        if index >= len(text):
+            break
+        if text[index] == "{":
+            return "ICU branch has no selector"
+        selector_start = index
+        while index < len(text) and not text[index].isspace() and text[index] != "{":
+            index += 1
+        selector = text[selector_start:index]
+        while index < len(text) and text[index].isspace():
+            index += 1
+        if index >= len(text) or text[index] != "{":
+            if selector.lower().startswith("offset:"):
+                continue
+            return "ICU branch has no body"
+        close = _find_matching_brace(text, index, len(text))
+        if close < 0:
+            return "unclosed ICU branch"
+        if not _valid_selector(selector, kind):
+            return f"unknown {kind} selector '{selector}'"
+        has_branch = True
+        if selector == "other":
+            has_other = True
+        error = _validate_mf1_sequence(text, index + 1, close)
+        if error is not None:
+            return error
+        index = close + 1
+    if not has_branch:
+        return f"{kind} has no branches"
+    if not has_other:
+        return f"{kind} has no 'other' branch"
+    return None
+
+
+def _valid_selector(selector: str, kind: str) -> bool:
+    if selector == "other":
+        return True
+    if kind in ("plural", "selectordinal"):
+        if len(selector) > 1 and selector[0] == "=":
+            return selector[1:].isdigit()
+        return selector in PLURAL_SELECTORS
+    return len(selector) > 0
+
+
+def _validate_mf2(text: str) -> str | None:
+    match = text.find(".match")
+    if match < 0:
+        return _validate_double_brace_patterns(text)
+    index = match + len(".match")
+    has_pattern = False
+    has_fallback = False
+    while index < len(text):
+        open_index = text.find("{{", index)
+        if open_index < 0:
+            break
+        has_pattern = True
+        if "*" in text[index:open_index]:
+            has_fallback = True
+        close = _find_double_brace_close(text, open_index + 2)
+        if close < 0:
+            return "unclosed MF2 pattern"
+        error = _validate_mf1_sequence(text, open_index + 2, close)
+        if error is not None:
+            return error
+        index = close + 2
+    if not has_pattern:
+        return ".match has no pattern"
+    if not has_fallback and "*" in text[index:]:
+        has_fallback = True
+    if not has_fallback:
+        return ".match has no '*' fallback"
+    return None
+
+
+def _validate_double_brace_patterns(text: str) -> str | None:
+    index = 0
+    while index < len(text):
+        open_index = text.find("{{", index)
+        if open_index < 0:
+            break
+        close = _find_double_brace_close(text, open_index + 2)
+        if close < 0:
+            return "unclosed MF2 pattern"
+        error = _validate_mf1_sequence(text, open_index + 2, close)
+        if error is not None:
+            return error
+        index = close + 2
+    return _validate_mf1_sequence(text, 0, len(text))
+
+
+def _find_icu_error(text: str) -> str | None:
+    if _looks_like_mf2(text):
+        return _validate_mf2(text)
+    return _validate_mf1_sequence(text, 0, len(text))
+
+
 def _brace_balance(text: str, line: int) -> list[ValidationIssue]:
     if "{" not in text and "}" not in text:
         return []
@@ -86,6 +301,16 @@ def _brace_balance(text: str, line: int) -> list[ValidationIssue]:
                 text=text,
             )
         ]
+    error = _find_icu_error(text)
+    if error is not None:
+        return [
+            ValidationIssue(
+                line=line,
+                category="icu",
+                message=error,
+                text=text,
+            )
+        ]
     return []
 
 
@@ -95,43 +320,187 @@ ZWJ = "\u200d"
 VARIATION_SELECTOR_16 = "\ufe0f"
 
 
-def _is_emoji_presentation(ch: str, following: str) -> bool:
-    """Whether ch renders as a two-cell emoji glyph in this context.
+def _is_regional_indicator(codepoint: int) -> bool:
+    return 0x1F1E6 <= codepoint <= 0x1F1FF
 
-    Characters in the emoji planes carry emoji presentation by default. A
-    text-presentation symbol becomes emoji only when variation selector 16
-    follows it, which is why a plain letter followed by U+FE0F stays one cell.
-    """
-    if 0x1F000 <= ord(ch) <= 0x1FAFF:
+
+def _is_emoji_modifier(codepoint: int) -> bool:
+    return 0x1F3FB <= codepoint <= 0x1F3FF
+
+
+def _is_zero_width(codepoint: int) -> bool:
+    return unicodedata.category(chr(codepoint)) in ZERO_WIDTH_CATEGORIES
+
+
+def _is_emoji_presentation(codepoint: int, following: int) -> bool:
+    """Whether the code point starts a glyph with emoji presentation."""
+    if 0x1F000 <= codepoint <= 0x1FAFF:
         return True
-    return following.startswith(VARIATION_SELECTOR_16) and unicodedata.category(ch) == "So"
+    return following == 0xFE0F and unicodedata.category(chr(codepoint)) == "So"
 
 
 def _display_cells(text: str) -> int:
     """Rendered display width of text in cells, per specification 15.
 
     East Asian Wide/Fullwidth and emoji count 2 cells, combining marks,
-    variation selectors and other zero-width characters count 0, and a ZWJ
-    sequence counts as the single 2-cell glyph it renders as.
+    variation selectors and other zero-width characters count 0, and an emoji
+    ZWJ sequence counts as the single 2-cell glyph it renders as.
     """
+    points = [ord(character) for character in text]
     total = 0
     index = 0
-    length = len(text)
-    while index < length:
-        ch = text[index]
-        if unicodedata.category(ch) in ZERO_WIDTH_CATEGORIES:
+    while index < len(points):
+        codepoint = points[index]
+        following = points[index + 1] if index + 1 < len(points) else -1
+        next2 = points[index + 2] if index + 2 < len(points) else -1
+
+        if _is_regional_indicator(codepoint) and _is_regional_indicator(following):
+            total += 2
+            index += 2
+            continue
+
+        # A keycap sequence (digit/#/* + VS16 + U+20E3) renders as one emoji.
+        if (
+            (0x30 <= codepoint <= 0x39 or codepoint in (0x23, 0x2A))
+            and following == 0xFE0F
+            and next2 == 0x20E3
+        ):
+            total += 2
+            index += 3
+            continue
+
+        if _is_emoji_modifier(codepoint) or _is_zero_width(codepoint):
             index += 1
             continue
-        if _is_emoji_presentation(ch, text[index + 1 :]):
+
+        if _is_emoji_presentation(codepoint, following):
             total += 2
             index += 1
-            # A ZWJ sequence renders as one glyph: skip its remaining members.
-            while index + 1 < length and text[index] == ZWJ:
-                index += 2
+            while index < len(points):
+                current = points[index]
+                if current == 0xFE0F or _is_emoji_modifier(current):
+                    index += 1
+                    continue
+                if current == 0x200D:
+                    index += 2
+                    continue
+                break
             continue
-        total += 2 if unicodedata.east_asian_width(ch) in WIDE_EAST_ASIAN_WIDTHS else 1
+
+        total += (
+            2 if unicodedata.east_asian_width(chr(codepoint)) in WIDE_EAST_ASIAN_WIDTHS else 1
+        )
         index += 1
     return total
+
+
+def _mf2_cells(text: str) -> int:
+    match = text.find(".match")
+    if match < 0:
+        return _mf1_cells(text, 0, len(text), None)
+    index = match + len(".match")
+    maximum = 0
+    while index < len(text):
+        open_index = text.find("{{", index)
+        if open_index < 0:
+            break
+        close = _find_double_brace_close(text, open_index + 2)
+        if close < 0:
+            break
+        maximum = max(maximum, _mf1_cells(text, open_index + 2, close, None))
+        index = close + 2
+    return maximum if maximum > 0 else _mf1_cells(text, 0, len(text), None)
+
+
+def _mf1_cells(text: str, start: int, end: int, plural_number: str | None) -> int:
+    total = 0
+    literal: list[str] = []
+    index = start
+    while index < end:
+        character = text[index]
+        if character == "\\":
+            if index + 1 < end:
+                literal.append(text[index + 1])
+                index += 2
+            else:
+                literal.append(character)
+                index += 1
+            continue
+        if character == "#" and plural_number is not None:
+            literal.append(plural_number)
+            index += 1
+            continue
+        if character != "{":
+            literal.append(character)
+            index += 1
+            continue
+        close = _find_matching_brace(text, index, end)
+        if close < 0:
+            literal.append(character)
+            index += 1
+            continue
+        total += _display_cells("".join(literal))
+        literal.clear()
+        total += _mf1_expression(text[index + 1 : close], plural_number)
+        index = close + 1
+    total += _display_cells("".join(literal))
+    return total
+
+
+def _mf1_expression(content: str, plural_number: str | None) -> int:
+    parts = _split_top_level(content, ",")
+    if len(parts) < 2:
+        return 1
+    kind = parts[1].strip().lower()
+    if kind not in ("plural", "selectordinal", "select", "choice"):
+        return 1
+    if len(parts) < 3:
+        return 1
+    widths = _branch_widths(",".join(parts[2:]), plural_number)
+    return max(widths) if widths else 1
+
+
+def _branch_widths(text: str, plural_number: str | None) -> list[int]:
+    widths: list[int] = []
+    index = 0
+    while index < len(text):
+        while index < len(text) and text[index].isspace():
+            index += 1
+        if index >= len(text):
+            break
+        if text[index] == "{":
+            close = _find_matching_brace(text, index, len(text))
+            if close < 0:
+                break
+            widths.append(_mf1_cells(text, index + 1, close, plural_number))
+            index = close + 1
+            continue
+        selector_start = index
+        while index < len(text) and not text[index].isspace() and text[index] != "{":
+            index += 1
+        selector = text[selector_start:index]
+        while index < len(text) and text[index].isspace():
+            index += 1
+        if index < len(text) and text[index] == "{":
+            close = _find_matching_brace(text, index, len(text))
+            if close < 0:
+                break
+            widths.append(_mf1_cells(text, index + 1, close, plural_number))
+            index = close + 1
+        elif selector.lower().startswith("offset:"):
+            continue
+        else:
+            break
+    return widths
+
+
+def _icu_max_cells(text: str) -> int:
+    """The longest rendered variant of an ICU message, in display cells."""
+    if "{" not in text:
+        return _display_cells(text)
+    if _looks_like_mf2(text):
+        return _mf2_cells(text)
+    return _mf1_cells(text, 0, len(text), None)
 
 
 def effective_max_width(entry: Entry, group: Group) -> int | None:
@@ -239,8 +608,6 @@ def _check_layout(document: CliffDocument) -> list[ValidationIssue]:
                     text=str(path),
                 )
             )
-        return issues
-
     clan, dot, language = stem.partition(".")
     if dot and LANGUAGE_DIR_RE.match(language):
         if clan != header.clan or language.lower() != target:
@@ -293,6 +660,25 @@ def _check_style(document: CliffDocument) -> list[ValidationIssue]:
     return issues
 
 
+def _uses_equals_separator(line: str) -> bool:
+    quote: str | None = None
+    escaped = False
+    for character in line:
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == quote:
+                quote = None
+            continue
+        if character in ("'", '"'):
+            quote = character
+        elif character in (":", "="):
+            return character == "="
+    return False
+
+
 def _check_terminator_style(document: CliffDocument, text: str) -> list[ValidationIssue]:
     """Report trailing ``,`` / ``;`` terminators as a style deviation.
 
@@ -313,6 +699,16 @@ def _check_terminator_style(document: CliffDocument, text: str) -> list[Validati
                         "it but style/README.md recommends not writing it"
                     ),
                     text=raw.strip(),
+                )
+            )
+        stripped = raw.strip()
+        if stripped and stripped[0] not in "[<\"'#" and _uses_equals_separator(raw):
+            issues.append(
+                ValidationIssue(
+                    line=index,
+                    category="style",
+                    message="line uses '=' as its field separator; style/README.md recommends ':'",
+                    text=stripped,
                 )
             )
     return issues
@@ -371,7 +767,7 @@ def validate_document(
         issues.append(
             ValidationIssue(
                 line=0,
-                category="warning",
+                category="semantic",
                 message="standard variant file has no entries",
             )
         )
@@ -390,7 +786,7 @@ def validate_document(
     issues.extend(_corrections_as_issues(document.corrections))
 
     seen_paths: set[str] = set()
-    first_entry: dict[str, tuple[int, str]] = {}
+    first_entry: dict[str, tuple[int, str, str]] = {}
     seen_canonical: set[str] = set()
 
     for group in document.groups:
@@ -433,21 +829,22 @@ def validate_document(
             # canonical IDs, and never let one silently win.
             canonical = document.canonical_id(group, entry)
             if entry.id in first_entry:
-                first_line, first_canonical = first_entry[entry.id]
+                first_line, first_canonical, first_source = first_entry[entry.id]
                 issues.append(
                     ValidationIssue(
                         line=entry.line,
                         category="id",
                         message=(
                             f"duplicate entry id '{entry.id}': also declared on line "
-                            f"{first_line}; conflicting canonical IDs "
-                            f"'{first_canonical}' and '{canonical}'"
+                            f"{first_line} (source '{first_source}'); conflicting "
+                            f"canonical IDs '{first_canonical}' and '{canonical}'; "
+                            f"this line (source '{entry.source or ''}')"
                         ),
                         text=f"<{entry.id}>",
                     )
                 )
             else:
-                first_entry[entry.id] = (entry.line, canonical)
+                first_entry[entry.id] = (entry.line, canonical, entry.source or "")
             if canonical in seen_canonical:
                 issues.append(
                     ValidationIssue(
@@ -544,7 +941,7 @@ def validate_document(
             if check_width:
                 max_width = effective_max_width(entry, group)
                 if max_width is not None and entry.target is not None:
-                    cells = _display_cells(entry.target)
+                    cells = _icu_max_cells(entry.target)
                     if cells > max_width:
                         issues.append(
                             ValidationIssue(
@@ -606,7 +1003,7 @@ def validate(
     warnings. Neither turns a style deviation into an error.
     """
     try:
-        document = parse(text, path=path, tolerant=tolerant)
+        document = parse(text, path=path, tolerant=tolerant, check_semantics=False)
     except CliffParseError as exc:
         return [
             ValidationIssue(

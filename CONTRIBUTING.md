@@ -30,10 +30,10 @@ The test suite covers the normative CLIFF 1.0 and 1.1 examples and the `cliff-te
 
 ## Commits and pull requests
 
-- Use English Conventional Commits: `[AI] type(scope): description`.
+- Use English Conventional Commits: `type(scope): description`.
 - Use one logical change per commit.
 - Allowed types: `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `style`, `chore`, `build`, `ci`, `revert`.
-- The `[AI]` prefix is required for AI-generated or automated commits.
+- Do not add an `[AI]` prefix.
 - Keep commit subjects at 72 characters or fewer and do not end them with a period.
 - Use English for commit messages, branch names, pull request titles, tags and `CHANGELOG.md`.
 - `main` is the release branch; `dev` is the integration branch.
@@ -47,10 +47,14 @@ The test suite covers the normative CLIFF 1.0 and 1.1 examples and the `cliff-te
 1. Update the version in `pyproject.toml` and `src/cliff_format/__init__.py`.
 2. Update the English `CHANGELOG.md`.
 3. Run the checks and build the distributions.
-4. Commit with `[AI] build(release): prepare vX.Y.Z`.
+4. Commit with `build(release): prepare vX.Y.Z`.
 5. Open a release pull request from `dev` to `main` and merge it with a merge commit.
 6. Tag `main` with an annotated `vX.Y.Z` tag.
 7. Publish a GitHub Release; the publish workflow uploads to PyPI with trusted publishing.
+
+The PyPI project is owned by the [`cliff-format` organization](https://pypi.org/org/cliff-format/).
+Organization owners maintain its Trusted Publisher, teams and collaborators. Keep publishing on
+Trusted Publishing and do not add project-scoped API tokens.
 
 ## Scope
 

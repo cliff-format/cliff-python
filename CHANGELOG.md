@@ -4,6 +4,38 @@ All notable changes to `cliff-python` are recorded here. Each version lists the 
 changed behaviour, the packaging and documentation work around them, and the notes that matter
 to people building against the library.
 
+## Unreleased
+
+### Changed
+
+- Tolerant parsing follows Appendix C exactly: it no longer assumes a missing version line, folds
+  tag case, flattens nested lists, drops repeated tags, or returns a document that still has a
+  hard validation error. A refusal raises `CliffValidationError` with every issue and the repairs
+  applied so far.
+- The strict version line accepts exactly one space between `CLIFF` and the version.
+- Tolerant mode normalizes `namespace` and `clan` under C.2.5 and keeps extension fields through a
+  repaired parse.
+- Width is an opt-in warning. ICU width evaluates the longest plural/select/MF2 variant, and the
+  display-width function handles flags, skin tones, keycaps and ZWJ sequences as single glyphs.
+- Validation checks the structural form of ICU MF1/MF2 messages, not only brace balance, and a
+  standard file with no entries is an error rather than a warning.
+- A list continuation such as `["b"]` extends the preceding list instead of creating a section.
+- Extension list values accept strings, integers, names and language tags, and a repeated extension
+  field is refused instead of concatenated.
+- `status: initial` with a target emits a warning, matching the other implementations.
+- Layout validation checks the folder and flat candidates when both exist, so a file such as
+  `ja-JP/settings.zh-CN.cliff` reports both mismatches.
+- Resource limits now cover all six bounds of §19: file size, line length, decoded string length,
+  group path segments, list items and entries. `on_id_collision="error"` offers the §C.4 reject
+  behavior; the default remains deterministic disambiguation.
+- Unpaired surrogates are rejected as invalid Unicode text (§5.1).
+
+### Other Changes
+
+- Transferred the PyPI project from the individual maintainer account to the
+  [`cliff-format` organization](https://pypi.org/org/cliff-format/). The distribution name, the
+  import name and the Trusted Publishing workflow are unchanged.
+
 ## 0.2.0 — 2026-10-21
 
 First public release.
