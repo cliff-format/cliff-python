@@ -35,6 +35,10 @@ The parser, serializer, validator and converters target CLIFF 1.1 and are checke
 normative examples of both 1.0 and 1.1 plus the [cliff-test](https://github.com/cliff-format/cliff-test)
 conformance fixtures.
 
+The package is maintained by the [CLIFF Localization Format](https://github.com/cliff-format)
+organization, and its PyPI releases belong to the
+[`cliff-format` PyPI organization](https://pypi.org/org/cliff-format/).
+
 ## Installation
 
 ```bash
@@ -135,13 +139,15 @@ for c in corrections:
 ```
 
 Categories: `list-shape`, `field-repeat`, `tag-quote`, `name-quote`, `name-normalized`,
-`id-collision`, `version`, `casing`. A category names the operation, not the clause, so
+`id-collision`, `version`. A category names the operation, not the clause, so
 `name-quote` covers both a quoted entry id (C.2.4) and a quoted key (C.2.7).
 
 The mode never guesses. Appendix C.5 lists what a tolerant parser MUST refuse — a missing
 required field, a word outside a closed vocabulary, an unbalanced ICU brace, a malformed line, an
-unsupported version — and those raise `CliffParseError` with a line number and a category, exactly
-as in strict mode.
+unsupported version, a missing version line — and those are refused after the repairs are applied.
+A refused document raises `CliffValidationError` (a `CliffParseError` with an `issues` list) that
+carries every diagnostic and the repairs made so far. Tag case is not folded and a nested list is
+not flattened: neither is one of the seven relaxations.
 
 Two guarantees make the mode usable in a pipeline:
 
@@ -244,7 +250,7 @@ validates.
 
 | Function | Description |
 | --- | --- |
-| `cliff_format.parse(text, path=None, tolerant=False, corrections=None, **limits)` | Parse CLIFF text into `CliffDocument`. |
+| `cliff_format.parse(text, path=None, tolerant=False, corrections=None, **limits)` | Parse CLIFF text into `CliffDocument`; tolerant mode validates before returning. |
 | `cliff_format.parse_tolerant(text, path=None)` | Parse in tolerant mode; returns `(document, corrections)`. |
 | `cliff_format.load(path, tolerant=False)` | Read and parse a `.cliff` file. |
 | `cliff_format.serialize(doc, style=False)` | Serialize a `CliffDocument` to canonical CLIFF text. |
@@ -267,10 +273,14 @@ validates.
 
 ### Resource limits
 
-`parse` and `load` accept `max_lines`, `max_line_length` and `max_string_length`; the
-defaults bound a document at 1 000 000 lines, 1 MiB per line and 1 MiB per decoded string.
-Exceeding a limit raises a located error instead of exhausting memory. The limits apply in strict
-and tolerant mode alike (§19).
+`parse` and `load` bound the file size (`max_bytes`, 16 MiB), lines (`max_lines`, 1 000 000),
+line length (`max_line_length`, 1 MiB), decoded strings (`max_string_length`, 1 MiB), group path
+segments (`max_group_segments`, 64), list items (`max_list_items`, 10 000) and entries
+(`max_entries`, 1 000 000). Exceeding a limit raises a located error instead of exhausting memory.
+The limits apply in strict and tolerant mode alike (§19).
+
+Tolerant collisions are disambiguated with `-2`, `-3`, … by default; pass
+`on_id_collision="error"` to reject them instead (§C.4).
 
 ## Repository layout
 
@@ -304,6 +314,7 @@ converter, and `python tools/regenerate_examples.py --check` verifies the sample
 - [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)
 - [Security](SECURITY.md)
+- [PyPI organization](https://pypi.org/org/cliff-format/)
 - [Issues](https://github.com/cliff-format/cliff-python/issues)
 
 ## License
