@@ -4,7 +4,7 @@ All notable changes to `cliff-python` are recorded here. Each version lists the 
 changed behaviour, the packaging and documentation work around them, and the notes that matter
 to people building against the library.
 
-## Unreleased
+## 0.2.1 — 2026-12-12
 
 ### Changed
 
