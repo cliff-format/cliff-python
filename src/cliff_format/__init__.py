@@ -47,7 +47,7 @@ from .validator import (
 )
 from .vocabulary import EMOTION_TAGS, GLOSSARY_TYPES, STATUS_TAGS, TYPE_TAGS
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = [
     "ADVISORY_CATEGORIES",
