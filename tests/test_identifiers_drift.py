@@ -132,10 +132,10 @@ def test_spec_version_lines_are_the_supported_ones() -> None:
     """The grammar accepts exactly the version lines this implementation does."""
     from cliff_format.parser import SUPPORTED_VERSIONS
 
-    text = ABNF.read_text(encoding="utf-8")
     for version in SUPPORTED_VERSIONS:
+        text = ABNF.with_name(f"cliff-{version}.abnf").read_text(encoding="utf-8")
         assert f'%s"{version}"' in text, f"grammar omits version {version}"
-    assert SUPPORTED_VERSIONS == ("1.0", "1.1")
+    assert SUPPORTED_VERSIONS == ("1.0", "1.1", "1.2")
 
 
 @requires_spec

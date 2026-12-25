@@ -1,4 +1,5 @@
 {
+  "spec-version": "1.0",
   "header": {
     "namespace": "demo",
     "clan": "settings",

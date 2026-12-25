@@ -14,11 +14,7 @@ from cliff_format import parse, parse_tolerant, serialize, validate
 from cliff_format.errors import CliffParseError
 
 HEADER = (
-    "CLIFF 1.1\n"
-    "namespace: demo\n"
-    "clan: settings\n"
-    "source-language: en-US\n"
-    "target-language: zh-CN\n"
+    "CLIFF 1.1\nnamespace: demo\nclan: settings\nsource-language: en-US\ntarget-language: zh-CN\n"
 )
 
 
@@ -46,6 +42,7 @@ def test_every_line_kind_accepts_one_terminator(terminator: str) -> None:
     assert entry.status == "final"
     assert errors_of(text) == []
 
+
 def test_terminator_on_the_version_line_is_accepted() -> None:
     text = "CLIFF 1.1,\n" + HEADER[len("CLIFF 1.1\n") :]
     text += '\n[Video]\ntype: label\n\n<Resolution>\nsource: "S"\nstatus: initial\n'
@@ -54,18 +51,13 @@ def test_terminator_on_the_version_line_is_accepted() -> None:
 
 def test_comment_and_blank_lines_with_terminators_are_ignored() -> None:
     text = HEADER + (
-        "# note,\n"
-        "   \n"
-        "[Video]\ntype: label\n\n"
-        '<Resolution>\nsource: "S"\nstatus: initial\n'
+        '# note,\n   \n[Video]\ntype: label\n\n<Resolution>\nsource: "S"\nstatus: initial\n'
     )
     assert errors_of(text) == []
 
 
 def test_terminator_is_dropped_from_the_value() -> None:
-    text = HEADER + (
-        '\n[Video]\ntype: label\n\n<Resolution>\nsource: "S",\nstatus: initial;\n'
-    )
+    text = HEADER + ('\n[Video]\ntype: label\n\n<Resolution>\nsource: "S",\nstatus: initial;\n')
     entry = parse(text).groups[0].entries[0]
     assert entry.source == "S"
     assert entry.status == "initial"
@@ -76,9 +68,7 @@ def test_terminator_is_dropped_from_the_value() -> None:
     ['"a,b;"', '"trailing comma,"', '"semicolon;"', "'a,b;'"],
 )
 def test_terminators_inside_a_string_are_payload(value: str) -> None:
-    text = HEADER + (
-        f'\n[Video]\ntype: label\n\n<Resolution>\nsource: {value}\nstatus: initial\n'
-    )
+    text = HEADER + (f"\n[Video]\ntype: label\n\n<Resolution>\nsource: {value}\nstatus: initial\n")
     entry = parse(text).groups[0].entries[0]
     assert entry.source == value[1:-1]
 
@@ -117,16 +107,14 @@ def test_the_error_carries_a_line_number_and_the_text() -> None:
 
 
 def test_other_trailing_punctuation_is_not_a_terminator() -> None:
-    text = HEADER + (
-        '\n[Video]\ntype: label\n\n<Resolution>\nsource: "S".\nstatus: initial\n'
-    )
+    text = HEADER + ('\n[Video]\ntype: label\n\n<Resolution>\nsource: "S".\nstatus: initial\n')
     with pytest.raises(CliffParseError):
         parse(text)
 
 
 def test_serializer_never_emits_a_terminator() -> None:
     text = HEADER.replace("clan: settings\n", "clan: settings;\n") + (
-        ";\n[Video],\ntype: label;\n\n<Resolution>;\nsource: \"S\";\nstatus: final,\n"
+        ';\n[Video],\ntype: label;\n\n<Resolution>;\nsource: "S";\ntarget: "T";\nstatus: final,\n'
     )
     once = serialize(parse(text))
     assert ";" not in once
@@ -137,9 +125,7 @@ def test_serializer_never_emits_a_terminator() -> None:
 
 def test_terminators_are_not_reported_as_repairs() -> None:
     """A terminator is legal syntax, so tolerant mode has nothing to repair."""
-    text = HEADER + (
-        '\n[Video];\ntype: label,\n\n<Resolution>,\nsource: "S";\nstatus: initial,\n'
-    )
+    text = HEADER + ('\n[Video];\ntype: label,\n\n<Resolution>,\nsource: "S";\nstatus: initial,\n')
     document, corrections = parse_tolerant(text)
     assert corrections == []
     assert document.corrections == []

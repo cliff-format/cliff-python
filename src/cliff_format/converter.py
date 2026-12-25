@@ -10,7 +10,6 @@ from xml.etree import ElementTree as ET
 from .errors import CliffError
 from .identifiers import is_name, normalize_identifier
 from .model import CliffDocument, Entry, Group, Header
-from .validator import effective_context
 
 PIPE_ESCAPE_RE = re.compile(r"\\(.)")
 
@@ -67,7 +66,19 @@ CLIFF_META_KEYS = (
 )
 
 
+def _require_flat_ids(document: CliffDocument) -> None:
+    """Fail before emitting duplicate resource keys in a flat namespace."""
+    seen: set[str] = set()
+    for group, entry in document.entries():
+        if entry.id in seen:
+            raise CliffError(
+                f"ambiguous flat ID {entry.id} at {document.canonical_id(group, entry)}"
+            )
+        seen.add(entry.id)
+
+
 def _entry_metadata(
+    document: CliffDocument,
     group: Group,
     entry: Entry,
     *,
@@ -83,18 +94,21 @@ def _entry_metadata(
     meta: dict[str, str] = {}
     if include_source and entry.source is not None:
         meta["source"] = entry.source
-    resolved_type = entry.type or group.type
+    resolved = document.resolve(group, entry)
+    resolved_type = resolved["type"]
     if resolved_type:
         meta["type"] = resolved_type
-    emotion = entry.emotion or group.emotion
+    emotion = (
+        resolved["emotion"] if document.spec_version == "1.2" else entry.emotion or group.emotion
+    )
     if emotion:
         meta["emotion"] = _join_pipe(emotion)
     if entry.status:
         meta["status"] = entry.status
-    context = effective_context(entry, group)
+    context = resolved["context"]
     if context:
         meta["context"] = context
-    max_width = entry.max_width if entry.max_width is not None else group.max_width
+    max_width = resolved["max-width"]
     if max_width is not None:
         meta["max-width"] = str(max_width)
     if entry.reference:
@@ -193,9 +207,7 @@ def _metadata_comment(meta: dict[str, str], *, android: bool = False) -> str:
     return "\n".join(lines)
 
 
-def _read_metadata_comment(
-    body: str, *, android: bool = False
-) -> tuple[dict[str, str], list[str]]:
+def _read_metadata_comment(body: str, *, android: bool = False) -> tuple[dict[str, str], list[str]]:
     """Split a comment body into CLIFF metadata and free-form context lines."""
     meta: dict[str, str] = {}
     context_lines: list[str] = []
@@ -240,8 +252,7 @@ def _safe_group_path(path: str, fallback: str = "imported") -> str:
 def _unique_id(seen: set[str], group_path: str, entry_id: str) -> str:
     """Return an entry id unique within the document.
 
-    Duplicate entry ids are a hard error in CLIFF and must never silently
-    overwrite one another, so importers disambiguate with a numeric suffix.
+    Foreign keys may need normalization. Only disambiguate collisions within a group.
     """
     candidate = entry_id
     counter = 2
@@ -277,6 +288,10 @@ def to_dict(document: CliffDocument) -> dict[str, Any]:
         header_data["standard"] = header.standard
     if header.dependency:
         header_data["dependency"] = list(header.dependency)
+    if header.format is not None:
+        header_data["format"] = header.format
+    if header.operations:
+        header_data["operations"] = dict(header.operations)
     if header.extensions:
         header_data["extensions"] = dict(header.extensions)
 
@@ -291,6 +306,10 @@ def to_dict(document: CliffDocument) -> dict[str, Any]:
             group_data["emotion"] = list(group.emotion)
         if group.max_width is not None:
             group_data["max-width"] = group.max_width
+        if group.format is not None:
+            group_data["format"] = group.format
+        if group.operations:
+            group_data["operations"] = dict(group.operations)
         if group.extensions:
             group_data["extensions"] = dict(group.extensions)
 
@@ -315,13 +334,21 @@ def to_dict(document: CliffDocument) -> dict[str, Any]:
                 entry_data["reference"] = list(entry.reference)
             if entry.reviewer is not None:
                 entry_data["reviewer"] = entry.reviewer
+            if entry.format is not None:
+                entry_data["format"] = entry.format
+            if entry.operations:
+                entry_data["operations"] = dict(entry.operations)
             if entry.extensions:
                 entry_data["extensions"] = dict(entry.extensions)
             entries.append(entry_data)
         group_data["entries"] = entries
         groups.append(group_data)
 
-    return {"header": header_data, "groups": groups}
+    return {
+        **({"spec-version": document.spec_version} if document.spec_version != "1.1" else {}),
+        "header": header_data,
+        "groups": groups,
+    }
 
 
 def is_cliff_mapping(data: Any) -> bool:
@@ -356,8 +383,7 @@ def from_dict(data: dict[str, Any]) -> CliffDocument:
     ]
     if missing:
         raise CliffError(
-            "CLIFF-shaped input is missing required header fields: "
-            + ", ".join(missing)
+            "CLIFF-shaped input is missing required header fields: " + ", ".join(missing)
         )
     header = Header(
         namespace=str(_pick(header_data, "namespace") or ""),
@@ -371,78 +397,50 @@ def from_dict(data: dict[str, Any]) -> CliffDocument:
         ),
         variant=str(_pick(header_data, "variant") or "standard"),
         title=(
-            str(_pick(header_data, "title"))
-            if _pick(header_data, "title") is not None
-            else None
+            str(_pick(header_data, "title")) if _pick(header_data, "title") is not None else None
         ),
-        info=(
-            str(_pick(header_data, "info"))
-            if _pick(header_data, "info") is not None
-            else None
-        ),
+        info=(str(_pick(header_data, "info")) if _pick(header_data, "info") is not None else None),
         standard=(
             str(_pick(header_data, "standard"))
             if _pick(header_data, "standard") is not None
             else None
         ),
         dependency=[str(item) for item in _pick(header_data, "dependency") or []],
-        extensions={
-            str(k): str(v) for k, v in (_pick(header_data, "extensions") or {}).items()
-        },
+        format=header_data.get("format"),
+        operations=dict(header_data.get("operations", {})),
+        extensions={str(k): str(v) for k, v in (_pick(header_data, "extensions") or {}).items()},
     )
 
     groups: list[Group] = []
     for group_data in data.get("groups", []):
         group = Group(
             path=str(group_data.get("path", "")),
-            context=(
-                str(group_data["context"])
-                if group_data.get("context") is not None
-                else None
-            ),
-            type=(
-                str(group_data["type"])
-                if group_data.get("type") is not None
-                else None
-            ),
+            context=(str(group_data["context"]) if group_data.get("context") is not None else None),
+            type=(str(group_data["type"]) if group_data.get("type") is not None else None),
             emotion=[str(item) for item in group_data.get("emotion") or []],
             max_width=(
-                int(group_data["max-width"])
-                if group_data.get("max-width") is not None
-                else None
+                int(group_data["max-width"]) if group_data.get("max-width") is not None else None
             ),
-            extensions={
-                str(k): str(v) for k, v in (group_data.get("extensions") or {}).items()
-            },
+            format=group_data.get("format"),
+            operations=dict(group_data.get("operations", {})),
+            extensions={str(k): str(v) for k, v in (group_data.get("extensions") or {}).items()},
         )
         for entry_data in group_data.get("entries", []):
             entry = Entry(
                 id=str(entry_data.get("id", "")),
                 source=(
-                    str(entry_data["source"])
-                    if entry_data.get("source") is not None
-                    else None
+                    str(entry_data["source"]) if entry_data.get("source") is not None else None
                 ),
                 target=(
-                    str(entry_data["target"])
-                    if entry_data.get("target") is not None
-                    else None
+                    str(entry_data["target"]) if entry_data.get("target") is not None else None
                 ),
-                type=(
-                    str(entry_data["type"])
-                    if entry_data.get("type") is not None
-                    else None
-                ),
+                type=(str(entry_data["type"]) if entry_data.get("type") is not None else None),
                 emotion=[str(item) for item in entry_data.get("emotion") or []],
                 status=(
-                    str(entry_data["status"])
-                    if entry_data.get("status") is not None
-                    else None
+                    str(entry_data["status"]) if entry_data.get("status") is not None else None
                 ),
                 context=(
-                    str(entry_data["context"])
-                    if entry_data.get("context") is not None
-                    else None
+                    str(entry_data["context"]) if entry_data.get("context") is not None else None
                 ),
                 max_width=(
                     int(entry_data["max-width"])
@@ -451,10 +449,10 @@ def from_dict(data: dict[str, Any]) -> CliffDocument:
                 ),
                 reference=[str(item) for item in entry_data.get("reference") or []],
                 reviewer=(
-                    str(entry_data["reviewer"])
-                    if entry_data.get("reviewer") is not None
-                    else None
+                    str(entry_data["reviewer"]) if entry_data.get("reviewer") is not None else None
                 ),
+                format=entry_data.get("format"),
+                operations=dict(entry_data.get("operations", {})),
                 extensions={
                     str(k): str(v) for k, v in (entry_data.get("extensions") or {}).items()
                 },
@@ -462,7 +460,7 @@ def from_dict(data: dict[str, Any]) -> CliffDocument:
             group.entries.append(entry)
         groups.append(group)
 
-    return CliffDocument(header=header, groups=groups)
+    return CliffDocument(header=header, groups=groups, spec_version=data.get("spec-version", "1.1"))
 
 
 def to_json(
@@ -530,8 +528,8 @@ def from_plain_json(
             group_map[group_path] = group
         else:
             group = group_map[group_path]
-        target = value or None
-        status = entry_status or ("translated" if target else "initial")
+        target = value
+        status = entry_status or "translated"
         group.entries.append(
             Entry(
                 id=_unique_id(seen_ids, group_path, entry_id),
@@ -646,15 +644,16 @@ def to_fluent(document: CliffDocument, *, preserve_patterns: bool = False) -> st
     only for existing single-line pattern syntax that should pass through verbatim.
     """
     lines: list[str] = []
+    _require_flat_ids(document)
     for group in document.groups:
         for entry in group.entries:
-            meta = _entry_metadata(group, entry, include_source=True)
+            meta = _entry_metadata(document, group, entry, include_source=True)
             context = meta.pop("context", None)
             if context:
                 lines.append("# " + _flat_comment("context", context, android=False))
             for key, value in meta.items():
                 lines.append("# " + _flat_comment(key, value, android=False))
-            value = entry.target or entry.source or ""
+            value = entry.target if entry.target is not None else entry.source or ""
             pattern = _fluent_value(value, preserve_patterns=preserve_patterns)
             lines.append(f"{entry.id} = {pattern}")
             lines.append("")
@@ -718,6 +717,7 @@ def from_fluent(text: str, *, clan: str = "imported") -> CliffDocument:
 
     return document
 
+
 def to_android_strings(document: CliffDocument) -> str:
     """Serialize a CliffDocument to Android strings.xml.
 
@@ -727,14 +727,15 @@ def to_android_strings(document: CliffDocument) -> str:
     in that comment under a namespaced key.
     """
     root = ET.Element("resources")
+    _require_flat_ids(document)
     for group in document.groups:
         for entry in group.entries:
-            meta = _entry_metadata(group, entry, include_source=True)
+            meta = _entry_metadata(document, group, entry, include_source=True)
             comment = _metadata_comment(meta, android=True)
             if comment:
                 root.append(ET.Comment(comment))
             item = ET.SubElement(root, "string", {"name": entry.id})
-            item.text = entry.target or entry.source or ""
+            item.text = entry.target if entry.target is not None else entry.source or ""
     ET.indent(root, space="    ")
     xml = ET.tostring(root, encoding="unicode").replace("\r", "&#13;")
     return '<?xml version="1.0" encoding="utf-8"?>\n' + xml + "\n"
@@ -794,15 +795,17 @@ def to_ios_strings(document: CliffDocument) -> str:
     comment directly above the key/value pair, so CLIFF attributes travel there.
     """
     lines: list[str] = []
+    _require_flat_ids(document)
     for group in document.groups:
         for entry in group.entries:
-            meta = _entry_metadata(group, entry, include_source=True)
+            meta = _entry_metadata(document, group, entry, include_source=True)
             comment = _metadata_comment(meta)
             if comment:
                 lines.append("/* " + comment.replace("*/", "*\\/") + " */")
-            value = entry.target or entry.source or ""
+            value = entry.target if entry.target is not None else entry.source or ""
             lines.append(f"{_po_quote(entry.id)} = {_po_quote(value)};")
     return "\n".join(lines) + "\n" if lines else "\n"
+
 
 IOS_PAIR_RE = re.compile(r'^\s*"((?:\\.|[^"])*)"\s*=\s*"((?:\\.|[^"])*)"\s*;\s*$')
 IOS_COMMENT_RE = re.compile(r"/\*(.*?)\*/", re.DOTALL)
@@ -1185,7 +1188,7 @@ def to_po(document: CliffDocument) -> str:
     ]
     for group in document.groups:
         for entry in group.entries:
-            meta = _entry_metadata(group, entry)
+            meta = _entry_metadata(document, group, entry)
             for reference in entry.reference:
                 lines.append("#: " + reference)
             meta.pop("reference", None)
@@ -1226,7 +1229,6 @@ def _po_split_msgctxt(
         parts = rest.split(".")
         return _safe_group_path(".".join(parts[:-1])), _safe_name(parts[-1])
     return "imported", _safe_name(rest)
-
 
 
 def _icu_literal(text: str) -> str:
@@ -1322,9 +1324,7 @@ def from_po(text: str, *, clan: str = "imported") -> CliffDocument:
         # Extracted comments are PO's translator-context channel. A namespaced
         # line is a CLIFF attribute; anything else is a human comment and
         # therefore context. Nothing beyond what the file carries is added.
-        meta, context_lines = _read_metadata_comment(
-            "\n".join(data["translator_comments"])
-        )
+        meta, context_lines = _read_metadata_comment("\n".join(data["translator_comments"]))
 
         source_value: str | None
         target_value: str | None
@@ -1468,7 +1468,7 @@ def _add_glossary_module(file_el: ET.Element, document: CliffDocument) -> None:
                 {"id": entry.id, "source": "cliff"},
             )
             translation.text = entry.target
-        context = effective_context(entry, group)
+        context = document.resolve(group, entry)["context"]
         if context:
             definition = ET.SubElement(gloss_entry, _gls("definition"), {"source": "cliff"})
             definition.text = context
@@ -1491,8 +1491,7 @@ def to_xliff(document: CliffDocument, *, version: str = "2.1") -> str:
     """
     if version not in XLIFF_VERSIONS:
         raise CliffError(
-            f"unsupported XLIFF version {version!r}; expected one of "
-            + ", ".join(XLIFF_VERSIONS)
+            f"unsupported XLIFF version {version!r}; expected one of " + ", ".join(XLIFF_VERSIONS)
         )
     ET.register_namespace("", XLIFF_2_NS)
     ET.register_namespace("mda", XLIFF_METADATA_NS)
@@ -1603,12 +1602,8 @@ def from_xliff(text: str, *, clan: str | None = None) -> CliffDocument:
     header = Header(
         namespace=_safe_name(namespace, "xliff"),
         clan=_safe_name(clan if clan is not None else original_clan, "imported"),
-        source_language=(
-            root.get("srcLang") or file_el.get("source-language") or "und"
-        ),
-        target_language=(
-            root.get("trgLang") or file_el.get("target-language") or "und"
-        ),
+        source_language=(root.get("srcLang") or file_el.get("source-language") or "und"),
+        target_language=(root.get("trgLang") or file_el.get("target-language") or "und"),
         version=header_notes.get("version") or None,
         variant=header_notes.get("variant") or "standard",
         title=header_notes.get("title") or None,

@@ -1,4 +1,4 @@
-"""cliff_format - official Python implementation for CLIFF 1.0 and 1.1."""
+"""cliff_format - official Python implementation for CLIFF 1.0–1.2."""
 
 from .converter import (
     XLIFF_VERSIONS,
@@ -35,9 +35,11 @@ from .identifiers import (
 )
 from .model import CliffDocument, Entry, Group, Header, ValidationIssue
 from .parser import CANONICAL_VERSION, load, parse, parse_tolerant
+from .revision import inspect_identity
 from .serializer import serialize
 from .validator import (
     ADVISORY_CATEGORIES,
+    check_rendered_width,
     effective_context,
     effective_emotion,
     effective_max_width,
@@ -47,7 +49,7 @@ from .validator import (
 )
 from .vocabulary import EMOTION_TAGS, GLOSSARY_TYPES, STATUS_TAGS, TYPE_TAGS
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
 
 __all__ = [
     "ADVISORY_CATEGORIES",
@@ -67,6 +69,7 @@ __all__ = [
     "UnsupportedSpecVersion",
     "ValidationIssue",
     "XLIFF_VERSIONS",
+    "check_rendered_width",
     "effective_context",
     "effective_emotion",
     "effective_max_width",
@@ -82,6 +85,7 @@ __all__ = [
     "from_po",
     "from_xliff",
     "from_yaml",
+    "inspect_identity",
     "is_name",
     "is_style_identifier",
     "is_tag",

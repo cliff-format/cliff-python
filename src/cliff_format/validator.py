@@ -11,7 +11,7 @@ from .identifiers import (
     is_style_identifier,
     strip_line_terminator,
 )
-from .model import CliffDocument, Entry, Group, ValidationIssue
+from .model import CliffDocument, Entry, Group, Header, ValidationIssue
 from .parser import parse
 from .vocabulary import (
     EMOTION_TAGS,
@@ -30,6 +30,7 @@ __all__ = [
     "STATUS_TAGS",
     "TYPE_TAGS",
     "ADVISORY_CATEGORIES",
+    "check_rendered_width",
     "effective_context",
     "effective_emotion",
     "effective_max_width",
@@ -125,7 +126,7 @@ def _split_top_level(text: str, separator: str) -> list[str]:
     return parts
 
 
-def _validate_mf1_sequence(text: str, start: int, end: int) -> str | None:
+def _validate_mf1_sequence(text: str, start: int, end: int, declared: bool = False) -> str | None:
     index = start
     while index < end:
         if text[index] == "\\":
@@ -137,36 +138,53 @@ def _validate_mf1_sequence(text: str, start: int, end: int) -> str | None:
         close = _find_matching_brace(text, index, end)
         if close < 0:
             return "unclosed ICU placeholder"
-        error = _validate_mf1_expression(text[index + 1 : close])
+        error = _validate_mf1_expression(text[index + 1 : close], declared)
         if error is not None:
             return error
         index = close + 1
     return None
 
 
-def _validate_mf1_expression(content: str) -> str | None:
+def _validate_mf1_expression(content: str, declared: bool = False) -> str | None:
     if content.strip() == "":
         return "empty ICU placeholder"
     parts = _split_top_level(content, ",")
     if parts[0].strip() == "":
         return "ICU placeholder has no argument"
+    argument = parts[0].strip()
+    if declared and (re.search(r"[\s{}\[\]:$!#,|]", argument) or re.fullmatch("0[0-9]+", argument)):
+        return "invalid ICU argument name"
     if len(parts) == 1:
         return None
     kind = parts[1].strip()
+    if declared:
+        kind = kind.lower()
     if kind == "":
         return "ICU placeholder has no type"
     if kind == "choice":
+        if declared:
+            for option in _split_top_level(",".join(parts[2:]), "|"):
+                match = re.match(
+                    r"\s*[+-]?(?:∞|(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)\s*[#<≤]",
+                    option,
+                )
+                if not match:
+                    return "invalid choice branch"
+                if error := _validate_mf1_sequence(option, match.end(), len(option), True):
+                    return error
         return None
     if kind in ("plural", "selectordinal", "select"):
         if len(parts) < 3:
             return f"{kind} has no branches"
-        return _validate_branches(",".join(parts[2:]), kind)
-    if kind not in FORMATTER_TYPES:
+        return _validate_branches(",".join(parts[2:]), kind, declared)
+    if kind not in FORMATTER_TYPES or (
+        declared and kind not in {"number", "date", "time", "spellout", "ordinal", "duration"}
+    ):
         return f"unknown ICU argument type '{kind}'"
     return None
 
 
-def _validate_branches(text: str, kind: str) -> str | None:
+def _validate_branches(text: str, kind: str, declared: bool = False) -> str | None:
     index = 0
     has_branch = False
     has_other = False
@@ -190,12 +208,14 @@ def _validate_branches(text: str, kind: str) -> str | None:
         close = _find_matching_brace(text, index, len(text))
         if close < 0:
             return "unclosed ICU branch"
-        if not _valid_selector(selector, kind):
+        if not _valid_selector(selector, kind) and not (
+            declared and re.fullmatch(r"[\w-]+|=[+-]?[0-9]+(?:\.[0-9]+)?", selector)
+        ):
             return f"unknown {kind} selector '{selector}'"
         has_branch = True
         if selector == "other":
             has_other = True
-        error = _validate_mf1_sequence(text, index + 1, close)
+        error = _validate_mf1_sequence(text, index + 1, close, declared)
         if error is not None:
             return error
         index = close + 1
@@ -387,9 +407,7 @@ def _display_cells(text: str) -> int:
                 break
             continue
 
-        total += (
-            2 if unicodedata.east_asian_width(chr(codepoint)) in WIDE_EAST_ASIAN_WIDTHS else 1
-        )
+        total += 2 if unicodedata.east_asian_width(chr(codepoint)) in WIDE_EAST_ASIAN_WIDTHS else 1
         index += 1
     return total
 
@@ -739,8 +757,53 @@ def validate_document(
     from warnings to errors. ``style`` adds ``style``-category warnings for
     identifier and terminator habits; it never turns one into an error.
     """
+    from .revision import conflicts, language_tag, resolve
+
+    modern = document.spec_version == "1.2"
+    groups = {g.path: g for g in document.groups}
     issues: list[ValidationIssue] = []
     header = document.header
+    if modern:
+        issues.extend(conflicts(document))
+        for name in (header.namespace, header.clan):
+            if name and not re.fullmatch("[A-Za-z0-9_-]+", name):
+                issues.append(ValidationIssue(0, "id", "invalid header identifier"))
+        for group in document.groups:
+            if any(not re.fullmatch("[A-Za-z0-9_-]+", part) for part in group.path.split(".")):
+                issues.append(ValidationIssue(group.line, "id", "invalid group path"))
+            for entry in group.entries:
+                if not re.fullmatch("[A-Za-z0-9_-]+", entry.id):
+                    issues.append(ValidationIssue(entry.line, "id", "invalid entry identifier"))
+        for tag in (header.source_language, header.target_language):
+            if tag and not language_tag(tag):
+                issues.append(ValidationIssue(0, "semantic", f"invalid language tag {tag}"))
+        scopes: list[Header | Group | Entry] = [
+            header,
+            *document.groups,
+            *(e for _, e in document.entries()),
+        ]
+        for scope in scopes:
+            line = getattr(scope, "line", 0)
+            for key, operation in scope.operations.items():
+                if operation == "assign":
+                    continue
+                if (
+                    operation not in ("clear", "replace")
+                    or key not in ("format", "type", "emotion", "context", "max-width")
+                    or (scope is header and key != "format")
+                ):
+                    issues.append(ValidationIssue(line, "semantic", f"invalid operation for {key}"))
+                    continue
+                value = getattr(scope, key.replace("-", "_"))
+                if (operation == "clear") != (value is None or value == []):
+                    issues.append(ValidationIssue(line, "semantic", f"conflicting value for {key}"))
+            if scope.format not in (None, "plain", "mf1", "mf2"):
+                issues.append(ValidationIssue(line, "format.declaration", "invalid format"))
+            if isinstance(scope, (Entry, Group)):
+                if scope.operations.get("emotion") in ("assign", "replace") and not scope.emotion:
+                    issues.append(ValidationIssue(line, "semantic", "empty emotion list"))
+                if scope.max_width is not None and not 1 <= scope.max_width <= 2147483647:
+                    issues.append(ValidationIssue(line, "semantic", "max-width out of range"))
 
     for key in ("namespace", "clan", "source_language", "target_language"):
         value = getattr(header, key)
@@ -763,7 +826,7 @@ def validate_document(
         )
 
     # Specification 13.1: a standard file must carry at least one entry.
-    if header.variant == "standard" and not document.entries():
+    if (modern or header.variant == "standard") and not document.entries():
         issues.append(
             ValidationIssue(
                 line=0,
@@ -790,7 +853,7 @@ def validate_document(
     seen_canonical: set[str] = set()
 
     for group in document.groups:
-        if group.path in seen_paths:
+        if not modern and group.path in seen_paths:
             issues.append(
                 ValidationIssue(
                     line=group.line,
@@ -820,7 +883,7 @@ def validate_document(
                         text=emotion,
                     )
                 )
-        if group.context is not None:
+        if not modern and group.context is not None:
             issues.extend(_brace_balance(group.context, group.line))
         issues.extend(_check_extensions(group.extensions, group.line, "group"))
 
@@ -828,7 +891,7 @@ def validate_document(
             # Specification 10.2: report both conflicting entries and both
             # canonical IDs, and never let one silently win.
             canonical = document.canonical_id(group, entry)
-            if entry.id in first_entry:
+            if not modern and entry.id in first_entry:
                 first_line, first_canonical, first_source = first_entry[entry.id]
                 issues.append(
                     ValidationIssue(
@@ -845,7 +908,7 @@ def validate_document(
                 )
             else:
                 first_entry[entry.id] = (entry.line, canonical, entry.source or "")
-            if canonical in seen_canonical:
+            if not modern and canonical in seen_canonical:
                 issues.append(
                     ValidationIssue(
                         line=entry.line,
@@ -872,7 +935,8 @@ def validate_document(
                         message=f"entry '{entry.id}' is missing required field 'status'",
                     )
                 )
-            resolved_type = effective_type(entry, group)
+            fields = resolve(document, group, entry, groups)
+            resolved_type = fields["type"]
             if resolved_type is None:
                 issues.append(
                     ValidationIssue(
@@ -935,13 +999,36 @@ def validate_document(
             for key in ("source", "target", "context", "reviewer"):
                 value = getattr(entry, key)
                 if value is not None:
-                    issues.extend(_brace_balance(value, entry.field_lines.get(key, entry.line)))
+                    line = entry.field_lines.get(key, entry.line)
+                    if not modern:
+                        issues.extend(_brace_balance(value, line))
+                    elif key in ("source", "target"):
+                        error = message_error(fields["format"], value)
+                        if error:
+                            issues.append(
+                                ValidationIssue(
+                                    line, error, f"invalid {key} {fields['format']} message", value
+                                )
+                            )
             issues.extend(_check_extensions(entry.extensions, entry.line, "entry"))
 
             if check_width:
-                max_width = effective_max_width(entry, group)
+                max_width = fields["max-width"]
                 if max_width is not None and entry.target is not None:
-                    cells = _icu_max_cells(entry.target)
+                    if modern and (fields["format"] != "plain" or "\t" in entry.target):
+                        issues.append(
+                            ValidationIssue(
+                                entry.line,
+                                "warning",
+                                "width incomplete without renderer or tab policy",
+                            )
+                        )
+                        continue
+                    cells = (
+                        max(_display_cells(row) for row in re.split(r"\r\n?|\n", entry.target))
+                        if modern
+                        else _icu_max_cells(entry.target)
+                    )
                     if cells > max_width:
                         issues.append(
                             ValidationIssue(
@@ -1022,3 +1109,131 @@ def validate(
     if style:
         issues.extend(_check_terminator_style(document, text))
     return issues
+
+
+def check_rendered_width(
+    limit: int | None,
+    outputs: list[str | None] | None,
+    *,
+    covered: bool = False,
+    tab_size: int | None = None,
+) -> tuple[str, int | None]:
+    """Check rendered samples. None means no target, a missing sample means unknown output."""
+    if limit is None or outputs is None:
+        return "not-applicable", None
+    if tab_size is not None and tab_size <= 0:
+        raise ValueError("tab_size must be positive")
+    widest = None
+    complete = covered
+    for output in outputs:
+        if output is None or ("\t" in output and tab_size is None):
+            complete = False
+            continue
+        for line in re.split(r"\r\n?|\n", output):
+            cells = 0
+            for index, part in enumerate(line.split("\t")):
+                if index and tab_size:
+                    cells += tab_size - cells % tab_size
+                cells += _display_cells(part)
+            widest = max(widest or 0, cells)
+    if widest is not None and widest > limit:
+        return "fail", widest
+    return ("pass" if complete and widest is not None else "incomplete"), widest
+
+
+# Tokenize each MF2 expression separately. Attribute names may repeat, option names may not.
+_MF_NAME = r"(?:[^\W\d]|[^\x00-\x7f])[\w.\-\u0080-\U0010ffff]*"
+_MF_ID = rf"{_MF_NAME}(?::{_MF_NAME})?"
+_MF_LITERAL = rf"(?:{_MF_NAME}|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?|\|[^|]*\|)"
+_MF_VALUE = rf"(?:\${_MF_NAME}|{_MF_LITERAL})"
+_MF_HEAD = re.compile(rf"(?:([#/:])({_MF_ID})|({_MF_VALUE})(?:\s+:({_MF_ID}))?)")
+_MF_PROPERTY = re.compile(rf"\s+(@?)({_MF_ID})(?:\s*=\s*({_MF_VALUE}))?")
+
+
+def _expression_error(expr: str) -> str | None:
+    expr = expr.strip()
+    head = _MF_HEAD.match(expr)
+    if not head:
+        return "message.syntax"
+    pos = head.end()
+    attributes = False
+    options = set()
+    while pos < len(expr):
+        if head[1] == "#" and expr[pos:].strip() == "/":
+            return None
+        prop = _MF_PROPERTY.match(expr, pos)
+        if not prop:
+            return "message.syntax"
+        if prop[1]:
+            attributes = True
+            if prop[3] and prop[3].startswith("$"):
+                return "message.syntax"
+        elif attributes or not prop[3] or not (head[1] or head[4]):
+            return "message.syntax"
+        elif prop[2] in options:
+            return "message.model"
+        else:
+            options.add(prop[2])
+        pos = prop.end()
+    return None
+
+
+def message_error(fmt: str, value: str) -> str | None:
+    """Check the declared pattern without evaluating functions or number styles."""
+    if fmt == "plain":
+        return None
+    if fmt == "mf1":
+        # DOUBLE_OPTIONAL quotes begin before syntax characters only.
+        pattern = re.sub(r"''|'(?=[{}#|])(?:''|[^'])*(?:'|$)", "q", value)
+        try:
+            error = _validate_mf1_sequence(pattern.replace("\\", "_"), 0, len(pattern), True)
+        except RecursionError:
+            return "incomplete"
+        if error:
+            return "message.model" if "argument type" in error else "message.syntax"
+        return None
+    pattern = re.sub(r"\\[\\{}|]", "_", value)
+    if "\\" in pattern:
+        return "message.syntax"
+    depth = 0
+    for ch in pattern:
+        depth += (ch == "{") - (ch == "}")
+        if depth < 0:
+            return "message.syntax"
+    if depth or re.search(r"\{\s*\}", pattern):
+        return "message.syntax"
+    if pattern.lstrip().startswith(".") and (
+        "{{" not in pattern or not re.match(r"\s*\.(?:input|local|match)\s", pattern)
+    ):
+        return "message.syntax"
+    norm = unicodedata.normalize("NFC", pattern)
+    names = re.findall(r"\.(?:input\s*\{|local)\s*\$([\w-]+)", norm)
+    if len(names) != len(set(names)):
+        return "message.model"
+    # Strip the outside pattern delimiters only for complex messages.
+    expressions = norm
+    if norm.lstrip().startswith((".", "{{")):
+        if not norm.rstrip().endswith("}}"):
+            return "message.syntax"
+        expressions = norm.replace("{{", " ").replace("}}", " ")
+    for expr in re.findall(r"\{([^{}]*)\}", expressions):
+        if error := _expression_error(expr):
+            return error
+    if ".match" in norm and norm.lstrip().startswith("."):
+        tail = norm.split(".match", 1)[1]
+        selectors = re.match(r"(?:\s+\$[\w-]+)+", tail)
+        if not selectors:
+            return "message.syntax"
+        args = selectors[0].split()
+        if any(a[1:] not in names for a in args):
+            return "message.model"
+        keys = [
+            tuple(k.split()) for k in re.findall(r"(?:^|\}\})([^{}]*)\{\{", tail[selectors.end() :])
+        ]
+        if (
+            ("*",) * len(args) not in keys
+            or len(keys) != len(set(keys))
+            or any(len(k) != len(args) for k in keys)
+        ):
+            return "message.model"
+    return None
