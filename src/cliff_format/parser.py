@@ -33,10 +33,10 @@ ENTRY_RE = re.compile(r"^\s*<([^<>]*)>\s*$")
 LANG_RE = re.compile(r"^[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*$")
 
 #: Versions this implementation implements, in canonical spelling order.
-SUPPORTED_VERSIONS = ("1.0", "1.1")
+SUPPORTED_VERSIONS = ("1.0", "1.1", "1.2")
 
 #: The canonical version line a serializer writes for a new document.
-CANONICAL_VERSION = "1.1"
+CANONICAL_VERSION = "1.2"
 
 HEADER_KEYS = {
     "namespace",
@@ -95,6 +95,7 @@ DEFAULT_MAX_BYTES = 16 * 1024 * 1024  # 16 MiB
 DEFAULT_MAX_GROUP_SEGMENTS = 64
 DEFAULT_MAX_LIST_ITEMS = 10_000
 DEFAULT_MAX_ENTRIES = 1_000_000
+
 
 #: The resource limits accepted by :func:`parse` and :func:`load`.
 class Limits(TypedDict, total=False):
@@ -206,7 +207,7 @@ def _parse_string_at(text: str) -> tuple[str, str]:
 
 
 def _parse_adjacent_strings(text: str) -> str:
-    text = text.strip()
+    text = text.strip(" \t")
     if not text:
         raise CliffParseError("empty value")
     parts: list[str] = []
@@ -216,17 +217,17 @@ def _parse_adjacent_strings(text: str) -> str:
             raise CliffParseError("expected a quoted string")
         value, after = _parse_string_at(rest)
         parts.append(value)
-        rest = after.lstrip()
+        rest = after.lstrip(" \t")
     return "".join(parts)
 
 
 def _unquote_exactly(text: str) -> str:
     """Return the contents of a value that is exactly one quoted string."""
-    text = text.strip()
+    text = text.strip(" \t")
     if not _starts_quote(text):
         raise CliffParseError("expected a quoted string")
     value, rest = _parse_string_at(text)
-    if rest.strip():
+    if rest.strip(" \t"):
         raise CliffParseError("unexpected content after the closing quote")
     return value
 
@@ -254,8 +255,8 @@ def _parse_field_line(line: str) -> tuple[str, str]:
     idx = _find_separator(line)
     if idx is None:
         raise CliffParseError("expected 'key: value' or 'key = value' field")
-    key = line[:idx].strip()
-    value = line[idx + 1 :].strip()
+    key = line[:idx].strip(" \t")
+    value = line[idx + 1 :].strip(" \t")
     if not is_name(key):
         raise CliffParseError(
             f"invalid field name '{key}' (a name is one or more of A-Z a-z 0-9 _ -)",
@@ -284,13 +285,13 @@ def _split_list_items(body: str) -> list[str]:
             quote = ch
             buf.append(ch)
         elif ch == ",":
-            parts.append("".join(buf).strip())
+            parts.append("".join(buf).strip(" \t"))
             buf = []
         else:
             buf.append(ch)
     if quote is not None:
         raise CliffParseError("unterminated string inside list")
-    tail = "".join(buf).strip()
+    tail = "".join(buf).strip(" \t")
     if tail:
         parts.append(tail)
     return parts
@@ -306,7 +307,7 @@ def _parse_tag(text: str, key: str) -> str:
     ``vocabulary`` error the specification asks for, listing the allowed values
     (§12) rather than as a generic syntax error.
     """
-    text = text.strip()
+    text = text.strip(" \t")
     if not text:
         raise CliffParseError("empty tag")
     if _starts_quote(text):
@@ -326,19 +327,19 @@ def _parse_tag(text: str, key: str) -> str:
 
 
 def _parse_list(text: str, key: str) -> list[str]:
-    text = text.strip()
+    text = text.strip(" \t")
     if not text.startswith("["):
         raise CliffParseError(f"{key} must be a single-line list")
     if not text.endswith("]"):
         raise CliffParseError("unclosed list (closing bracket must be on the same line)")
-    body = text[1:-1].strip()
+    body = text[1:-1].strip(" \t")
     if not body:
         if key == "emotion":
             raise CliffParseError("emotion must contain at least one tag")
         return []
     items: list[str] = []
     for part in _split_list_items(body):
-        part = part.strip()
+        part = part.strip(" \t")
         if not part:
             raise CliffParseError("empty list item")
         if part.startswith("["):
@@ -372,7 +373,7 @@ def _check_extension_value(text: str) -> str:
     them without changing their meaning, so the raw source text is preserved
     and re-emitted verbatim by the serializer. Only well-formedness is checked.
     """
-    text = text.strip()
+    text = text.strip(" \t")
     if not text:
         raise CliffParseError("empty value")
     if text.startswith("["):
@@ -385,7 +386,7 @@ def _check_extension_value(text: str) -> str:
 
 
 def _parse_scalar(text: str, key: str) -> Any:
-    text = text.strip()
+    text = text.strip(" \t")
     if not text:
         raise CliffParseError("empty value")
     if _starts_quote(text):
@@ -411,7 +412,7 @@ def _parse_scalar(text: str, key: str) -> Any:
 
 
 def _parse_value(text: str, key: str) -> Any:
-    text = text.strip()
+    text = text.strip(" \t")
     if key in STRING_KEYS:
         return _parse_adjacent_strings(text)
     if key in LIST_KEYS:
@@ -547,9 +548,7 @@ def _tolerant_list_item(part: str, key: str, line: int, corrections: list[Correc
             return _unquote_exactly(part)
         if part.isdigit() or is_name(part) or LANG_RE.match(part):
             return part
-        raise CliffParseError(
-            f"'{part}' is not a valid string, integer, name, or language tag"
-        )
+        raise CliffParseError(f"'{part}' is not a valid string, integer, name, or language tag")
     if key == "emotion" or not _starts_quote(part):
         return _tolerant_tag(part, "emotion" if key == "emotion" else key, line, corrections)
     return _unquote_exactly(part)
@@ -603,8 +602,7 @@ def _tolerant_value(text: str, key: str, line: int, corrections: list[Correction
             corrections,
             line,
             "list-shape",
-            f"{key}: accepted a bare value as a one-item list "
-            f"(write it as {_LIST_HINTS[key]})",
+            f"{key}: accepted a bare value as a one-item list (write it as {_LIST_HINTS[key]})",
             before=text,
             after="[" + ", ".join(items) + "]",
         )
@@ -931,7 +929,7 @@ def _split_version_line(idx: int, raw: str, body: str) -> str:
             text=raw,
         )
     raise CliffParseError(
-        "version line 'CLIFF 1.1' must be the first non-blank, non-comment line",
+        "a supported CLIFF version line must be the first non-blank, non-comment line",
         line=idx,
         text=raw,
     )
@@ -975,8 +973,7 @@ def _check_group_segments(path: str, line: int, limit: int) -> None:
     segments = path.count(".") + 1
     if segments > limit:
         raise CliffParseError(
-            f"group path '[{path}]' has {segments} segments, which exceeds the limit "
-            f"of {limit}",
+            f"group path '[{path}]' has {segments} segments, which exceeds the limit of {limit}",
             line=line,
             category="semantic",
         )
@@ -1047,6 +1044,17 @@ def parse(
         max_line_length=max_line_length,
     )
 
+    from .revision import first_line, read_document
+
+    version = first_line(lines)
+    if version == "CLIFF 1.2" or (tolerant and version in ("cliff 1.2", "CLIFF 1.2.0")):
+        read_document(
+            doc, lines, max_entries, max_group_segments, max_list_items, max_string_length
+        )
+        if tolerant and check_semantics:
+            _validate_tolerant_document(doc, collected)
+        return doc
+
     seen_version = False
     current_group: Group | None = None
     current_entry: Entry | None = None
@@ -1073,6 +1081,8 @@ def parse(
             last_key = None
             continue
 
+        if (doc.spec_version == "1.0" or line.strip() == "CLIFF 1.0") and _terminator:
+            raise CliffParseError("CLIFF 1.0 forbids terminators", line=idx, text=raw)
         if not seen_version:
             if tolerant:
                 if TOLERANT_VERSION_RE.match(line) or UNSUPPORTED_VERSION_RE.match(line):
@@ -1106,9 +1116,7 @@ def parse(
             group_path = section.group(1)
             if tolerant:
                 original = group_path
-                group_path = _tolerant_identifier_path(
-                    group_path, collected, seen_paths
-                )
+                group_path = _tolerant_identifier_path(group_path, collected, seen_paths)
                 if group_path != original:
                     _tolerant_correction(
                         collected,
@@ -1215,8 +1223,7 @@ def parse(
                     )
             elif not is_name(entry_id):
                 raise CliffParseError(
-                    f"invalid entry id '{entry_id}'; a name is one or more of "
-                    "A-Z a-z 0-9 _ -",
+                    f"invalid entry id '{entry_id}'; a name is one or more of A-Z a-z 0-9 _ -",
                     line=idx,
                     category="id",
                     text=raw,
@@ -1253,8 +1260,7 @@ def parse(
             entry_count += 1
             if entry_count > max_entries:
                 raise CliffParseError(
-                    f"document has {entry_count} entries, which exceeds the limit "
-                    f"of {max_entries}",
+                    f"document has {entry_count} entries, which exceeds the limit of {max_entries}",
                     line=idx,
                     category="semantic",
                     text=raw,
@@ -1349,14 +1355,10 @@ def parse(
             container.field_lines.setdefault(key, idx)
 
         seen = (
-            seen_header
-            if scope == "header"
-            else (seen_entry if scope == "entry" else seen_group)
+            seen_header if scope == "header" else (seen_entry if scope == "entry" else seen_group)
         )
         allowed = (
-            HEADER_KEYS
-            if scope == "header"
-            else (ENTRY_KEYS if scope == "entry" else GROUP_KEYS)
+            HEADER_KEYS if scope == "header" else (ENTRY_KEYS if scope == "entry" else GROUP_KEYS)
         )
 
         if not tolerant:
@@ -1425,6 +1427,10 @@ def parse(
             category="syntax",
         )
 
+    if doc.spec_version == "1.0":
+        from .revision import legacy_names
+
+        legacy_names(doc)
     if tolerant and check_semantics:
         _validate_tolerant_document(doc, collected)
     return doc
@@ -1495,7 +1501,7 @@ def load(
                 category="semantic",
             )
     try:
-        text = p.read_text(encoding="utf-8")
+        text = p.read_bytes().decode("utf-8")
     except UnicodeDecodeError as exc:
         raise CliffParseError(f"file is not valid UTF-8: {exc}") from exc
     except OSError as exc:
