@@ -4,6 +4,14 @@ All notable changes to `cliff-python` are recorded here. Each version lists the 
 changed behaviour, the packaging and documentation work around them, and the notes that matter
 to people building against the library.
 
+## Unreleased
+
+- Point ICU diagnostics to the affected entry field. Preserve the entry line
+  as the fallback for documents constructed in memory.
+- Round-trip multiline values, edge whitespace and literal braces through
+  Fluent string literals. Preserve unsafe metadata as quoted comments in
+  Fluent and Android, including hyphens that would break XML comments.
+
 ## 0.2.1 — 2026-12-12
 
 ### Changed
