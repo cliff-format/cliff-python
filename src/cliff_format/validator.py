@@ -935,7 +935,7 @@ def validate_document(
             for key in ("source", "target", "context", "reviewer"):
                 value = getattr(entry, key)
                 if value is not None:
-                    issues.extend(_brace_balance(value, entry.line))
+                    issues.extend(_brace_balance(value, entry.field_lines.get(key, entry.line)))
             issues.extend(_check_extensions(entry.extensions, entry.line, "entry"))
 
             if check_width:

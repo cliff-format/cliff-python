@@ -40,6 +40,23 @@ def test_icu_plural_without_other_is_an_icu_error() -> None:
     assert any(issue.category == "icu" for issue in issues)
 
 
+@pytest.mark.parametrize("field", ["source", "target"])
+def test_stray_brace_is_reported_on_the_text_field(field: str) -> None:
+    text = document('source: "source"\ncontext: "help"\ntarget: "target"\nstatus: final\n')
+    text = text.replace(f'"{field}"', r'"literal \\blur3} text"')
+    expected = next(
+        i for i, line in enumerate(text.splitlines(), 1) if line.startswith(field + ":")
+    )
+    for tolerant in (False, True):
+        issues = validate(text, tolerant=tolerant)
+        assert [(i.line, i.category) for i in issues] == [(expected, "icu")]
+
+
+def test_balanced_continuation_is_validated_as_a_whole() -> None:
+    text = document('source: "before {name"\n    "} after"\nstatus: initial\n')
+    assert not validate(text)
+
+
 def test_width_evaluates_the_longest_plural_variant() -> None:
     text = document(
         'source: "S"\ntarget: "{count, plural, one {one} other {many many items}}"\nstatus: final\n'
