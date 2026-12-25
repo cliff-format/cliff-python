@@ -31,6 +31,9 @@ class Header:
     standard: str | None = None
     dependency: list[str] = field(default_factory=list)
     extensions: dict[str, str] = field(default_factory=dict)
+    format: str | None = None
+    operations: dict[str, str] = field(default_factory=dict)
+    marker: str = field(default="", repr=False, compare=False)
 
 
 @dataclass
@@ -49,6 +52,9 @@ class Entry:
     reference: list[str] = field(default_factory=list)
     reviewer: str | None = None
     extensions: dict[str, str] = field(default_factory=dict)
+    format: str | None = None
+    operations: dict[str, str] = field(default_factory=dict)
+    marker: str = field(default="", repr=False, compare=False)
     # Locations are parser diagnostics, not serialized translation data.
     field_lines: dict[str, int] = field(default_factory=dict, init=False, repr=False, compare=False)
 
@@ -68,6 +74,9 @@ class Group:
     max_width: int | None = None
     entries: list[Entry] = field(default_factory=list)
     extensions: dict[str, str] = field(default_factory=dict)
+    format: str | None = None
+    operations: dict[str, str] = field(default_factory=dict)
+    marker: str = field(default="", repr=False, compare=False)
 
 
 @dataclass
@@ -75,7 +84,7 @@ class CliffDocument:
     """The parsed representation of one CLIFF file.
 
     ``spec_version`` is the version the document *declared* on its version
-    line (``"1.0"`` or ``"1.1"``), not the version of this library. A
+    line (``"1.0"`` , ``"1.1"`` or ``"1.2"``), not the version of this library. A
     canonical serializer preserves it, so round-tripping a 1.0 document does
     not silently upgrade the file.
 
@@ -87,8 +96,14 @@ class CliffDocument:
     header: Header = field(default_factory=Header)
     groups: list[Group] = field(default_factory=list)
     path: Path | None = None
-    spec_version: str = "1.1"
+    spec_version: str = "1.2"
     corrections: list[Correction] = field(default_factory=list)
+
+    def resolve(self, group: Group, entry: Entry) -> dict[str, Any]:
+        """Resolve local declarations against the current document."""
+        from .revision import resolve
+
+        return resolve(self, group, entry)
 
     def canonical_id(self, group: Group, entry: Entry) -> str:
         """Return the CLIFF canonical ID for an entry."""
@@ -116,8 +131,11 @@ class ValidationIssue:
     message: str = ""
     text: str = ""
 
+    conflict: dict[str, Any] | None = None
+
     def as_dict(self) -> dict[str, Any]:
         return {
+            **({"conflict": self.conflict} if self.conflict else {}),
             "line": self.line,
             "category": self.category,
             "message": self.message,

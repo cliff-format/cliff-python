@@ -4,7 +4,12 @@ All notable changes to `cliff-python` are recorded here. Each version lists the 
 changed behaviour, the packaging and documentation work around them, and the notes that matter
 to people building against the library.
 
-## Unreleased
+## 0.3.0 — 2026-12-25
+
+- Support CLIFF 1.2 documents with explicit message formats, recursive group
+  defaults, replacement and clearing, and whole-document duplicate diagnostics.
+- Default new documents to 1.2 and validate edits using the file's declared version.
+- Preserve empty targets and check the width of rendered samples.
 
 - Point ICU diagnostics to the affected entry field. Preserve the entry line
   as the fallback for documents constructed in memory.
