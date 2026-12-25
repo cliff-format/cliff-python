@@ -190,6 +190,60 @@ def test_fluent_roundtrip_preserves_attributes():
     _assert_flat_roundtrip(document, from_fluent(to_fluent(document)))
 
 
+@pytest.mark.parametrize(
+    "write,read", [(to_fluent, from_fluent), (to_android_strings, from_android_strings)]
+)
+@pytest.mark.parametrize(
+    "value",
+    [
+        '  "word" \t',
+        "中文\n    second\n# cliff:status = final\nspoof = other",
+        "a--b-",
+        "x--->",
+        "foo\r\nbar\rbaz",
+        r"literal \u000A and \n",
+        "line\u2028break",
+        "literal }",
+        '{"literal"}',
+        "👍 {user} -- ",
+        "x\\\n\\end",
+        " " * 4,
+    ],
+)
+def test_flat_text_and_source_comments_are_independent(write, read, value):
+    document = load(SAMPLE)
+    first = document.groups[0].entries[0]
+    first.source = value
+    first.target = value + "\t\n"
+    first.context = "cliff:source = impostor\n--"
+    result = read(write(document))
+    assert len(result.groups[0].entries) == len(document.groups[0].entries)
+    entry = result.groups[0].entries[0]
+    assert (entry.source, entry.target, entry.context) == (
+        first.source,
+        first.target,
+        effective_context(first, document.groups[0]),
+    )
+
+
+def test_fluent_literals_and_expressions_are_distinct():
+    assert from_fluent('a = {"\\u0020"}\n').groups[0].entries[0].target == " "
+    assert from_fluent("a = { $name }\n").groups[0].entries[0].target == "{ $name }"
+    doc = from_fluent("a = { $name }\n")
+    assert 'a = {"{ $name }"}' in to_fluent(doc)
+    assert "a = { $name }" in to_fluent(doc, preserve_patterns=True)
+
+
+@pytest.mark.parametrize("text", ["not-json", "[]", "123"])
+def test_invalid_quoted_metadata_is_not_silently_dropped(text):
+    with pytest.raises(CliffError, match="quoted metadata"):
+        from_fluent(f"# cliff-json:source = {text}\nx = example\n")
+    with pytest.raises(CliffError, match="quoted metadata"):
+        from_android_strings(
+            f'<resources><!--cliff-json:source: {text}--><string name="x">ok</string></resources>'
+        )
+
+
 def test_fluent_metadata_uses_comments_not_attributes():
     """Fluent attributes are translatable content, so metadata rides comments."""
     ftl = to_fluent(load(SAMPLE))
