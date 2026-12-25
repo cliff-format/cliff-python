@@ -13,7 +13,7 @@
   <a href="https://pypi.org/project/cliff-python/"><img alt="PyPI" src="https://img.shields.io/pypi/v/cliff-python"></a>
   <a href="https://pypi.org/project/cliff-python/"><img alt="Python versions" src="https://img.shields.io/pypi/pyversions/cliff-python"></a>
   <a href="https://pypi.org/project/cliff-python/"><img alt="License" src="https://img.shields.io/pypi/l/cliff-python"></a>
-  <a href="https://github.com/cliff-format/cliff/blob/main/spec/cliff-1.1.0.md"><img alt="CLIFF 1.0 | 1.1" src="https://img.shields.io/badge/CLIFF-1.0%20%7C%201.1-2ea043"></a>
+  <a href="https://github.com/cliff-format/cliff/blob/main/spec/cliff-1.2.0.md"><img alt="CLIFF 1.0 | 1.1 | 1.2" src="https://img.shields.io/badge/CLIFF-1.0%20%7C%201.1%20%7C%201.2-2ea043"></a>
 </p>
 
 ---
@@ -27,17 +27,37 @@ typed data model, one parser, and every converter a localization pipeline needs.
 | --- | --- |
 | **Parse** | Strict mode rejects exactly what the grammar rejects; tolerant mode applies the seven documented repairs of Appendix C and reports each one. |
 | **Serialize** | Canonical output that round-trips, preserving the spec version the document declared. |
-| **Validate** | Required fields, closed vocabularies, status rules, duplicate ids, ICU brace balance, layout, display width, and style. |
+| **Validate** | Required fields, closed vocabularies, status rules, duplicate ids, declared message formats, layout, display width, and style. |
 | **Convert** | JSON, YAML, CSV, PO, XLIFF, Fluent, Android strings.xml, iOS Localizable.strings — in both directions. |
 | **Typed** | Ships `py.typed`; the public API is annotated and checked with mypy. |
 
-The parser, serializer, validator and converters target CLIFF 1.1 and are checked against the
-normative examples of both 1.0 and 1.1 plus the [cliff-test](https://github.com/cliff-format/cliff-test)
-conformance fixtures.
+The conformance suite includes CLIFF 1.0, 1.1 and 1.2 documents.
 
 The package is maintained by the [CLIFF Localization Format](https://github.com/cliff-format)
 organization, and its PyPI releases belong to the
 [`cliff-format` PyPI organization](https://pypi.org/org/cliff-format/).
+
+## CLIFF 1.2 documents
+
+New documents use `CLIFF 1.2`. Saving a parsed 1.0 or 1.1 document retains its
+version. Legacy groups remain independent and each message side keeps its own
+interpretation. A native save fails if an edit violates that version's rules.
+
+In 1.2, `format` defaults to `plain`. Set `format: mf1` or `format: mf2` to
+interpret both `source` and `target` as patterns. A present empty translation
+stays empty. Entries in different groups can share a short ID. Use the complete,
+case-sensitive ID when matching translations.
+
+Use `doc.resolve(group, entry)` to read effective metadata after editing.
+The resolver includes declared ancestors even when they follow the child.
+An ordinary `context` appends text, `context:: "Local"` replaces it and
+`context::` clears it. Serialization preserves the local declarations.
+
+Call `check_rendered_width` with the cell limit and rendered samples. Supply a
+tab size when the output contains tabs. Mark coverage complete only after the
+host has exercised every reachable path. A successful sample check covers the
+supplied inputs. Deployment checks also require the host's locales, argument
+contracts and formatter registry.
 
 ## Installation
 
@@ -322,7 +342,7 @@ converter, and `python tools/regenerate_examples.py --check` verifies the sample
 
 ## Links
 
-- [CLIFF specification](https://github.com/cliff-format/cliff/blob/main/spec/cliff-1.1.0.md)
+- [CLIFF specification](https://github.com/cliff-format/cliff/blob/main/spec/cliff-1.2.0.md)
 - [Conformance fixtures](https://github.com/cliff-format/cliff-test)
 - [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)

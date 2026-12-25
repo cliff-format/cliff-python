@@ -22,11 +22,7 @@ from cliff_format.errors import CliffParseError
 from cliff_format.validator import _display_cells
 
 HEADER = (
-    "CLIFF 1.0\n"
-    "namespace: demo\n"
-    "clan: settings\n"
-    "source-language: en-US\n"
-    "target-language: zh-CN\n"
+    "CLIFF 1.0\nnamespace: demo\nclan: settings\nsource-language: en-US\ntarget-language: zh-CN\n"
 )
 
 
@@ -72,7 +68,7 @@ def test_display_width_handles_flags_skin_tones_and_keycaps() -> None:
 
 
 def test_tolerant_normalizes_an_empty_section_path() -> None:
-    text = HEADER + '\n[]\ntype: label\n\n<A>\nsource: "S"\nstatus: initial\n'
+    text = HEADER + '\n[]\ntype: label\n\n<a>\nsource: "S"\nstatus: initial\n'
     parsed, corrections = parse_tolerant(text)
     assert parsed.groups[0].path == "group"
     assert any(correction.category == "name-normalized" for correction in corrections)
@@ -398,6 +394,7 @@ def test_extension_fields_warn_and_round_trip_verbatim() -> None:
 def test_unknown_non_extension_key_is_an_error() -> None:
     with pytest.raises(CliffParseError, match="unknown header key"):
         parse(HEADER + 'nickname: "x"\n')
+
 
 # Specification 14 - ICU payloads
 

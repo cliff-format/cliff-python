@@ -114,25 +114,46 @@ def _serialize_group(
         lines.append(f"{key}: {group.extensions[key]}")
     for entry in group.entries:
         lines.append("")
-        lines.extend(
-            _serialize_entry(entry, entry_id=entry_ids.get(id(entry), entry.id))
-        )
+        lines.extend(_serialize_entry(entry, entry_id=entry_ids.get(id(entry), entry.id)))
     return lines
 
 
-def serialize(document: CliffDocument, *, style: bool = False) -> str:
+def serialize(document: CliffDocument, *, style: bool = False, legacy_draft: bool = False) -> str:
     """Serialize a :class:`CliffDocument` to canonical CLIFF text.
 
     The version line carries the version the document declared, so a document
     that announced ``CLIFF 1.0`` stays a 1.0 document and a new document gets
     the current specification version.
 
+    Use ``legacy_draft=True`` only for unverified legacy source drafts.
     With ``style=True`` identifiers are additionally normalized to the
     recommended kebab-case shape of ``style/README.md`` and disambiguated when
     two ids collapse into one. That rewrites translation match keys, so it is
     opt-in and never the canonical serializer's default; the caller is expected
     to report the renames.
     """
+    from .errors import CliffParseError, CliffValidationError
+    from .revision import canonical, legacy_names
+    from .validator import ADVISORY_CATEGORIES, validate_document
+
+    if document.spec_version == "1.2":
+        if style:
+            raise CliffParseError("style rewriting may change 1.2 inheritance")
+        return canonical(document)
+    if document.spec_version not in ("1.0", "1.1"):
+        raise CliffParseError("unsupported version")
+    if document.spec_version == "1.0":
+        legacy_names(document)
+    scopes: list[Header | Group | Entry] = [
+        document.header,
+        *document.groups,
+        *(e for _, e in document.entries()),
+    ]
+    if any(obj.format is not None or obj.operations for obj in scopes):
+        raise CliffParseError("1.2 declarations cannot be saved in legacy documents")
+    errors = [i for i in validate_document(document) if i.category not in ADVISORY_CATEGORIES]
+    if errors and not legacy_draft:
+        raise CliffValidationError(errors)
     header = document.header
     if style:
         namespace_used: set[str] = set()
@@ -172,7 +193,13 @@ def serialize(document: CliffDocument, *, style: bool = False) -> str:
                 entry_ids=entry_ids,
             )
         )
-    return "\n".join(lines) + "\n"
+    output = "\n".join(lines) + "\n"
+    if not legacy_draft:
+        from .parser import parse
+
+        # Recheck the destination grammar, including edits to names and extensions.
+        parse(output)
+    return output
 
 
 def _copy_header(header: Header) -> Header:

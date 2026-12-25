@@ -34,7 +34,7 @@ CONVERT_FORMATS = ["cliff", "json", "yaml", "csv", "po", "xliff", "fluent", "and
 
 
 def _read_text(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+    return path.read_bytes().decode("utf-8")
 
 
 def _clan_from_path(path: Path) -> str:
@@ -92,15 +92,19 @@ def _cmd_parse(args: argparse.Namespace) -> int:
 def _cmd_serialize(args: argparse.Namespace) -> int:
     doc = load(args.path, tolerant=args.tolerant)
     if args.spec_version:
+        if args.spec_version != doc.spec_version and "1.2" in (doc.spec_version, args.spec_version):
+            raise CliffParseError("changing the version requires explicit message migration")
         doc.spec_version = args.spec_version
     for correction in doc.corrections:
         print(
-            _format_issue(
-                args.path, correction.line, correction.category, correction.detail(), ""
-            ),
+            _format_issue(args.path, correction.line, correction.category, correction.detail(), ""),
             file=sys.stderr,
         )
-    sys.stdout.write(serialize(doc, style=args.style))
+    output = serialize(doc, style=args.style)
+    if doc.spec_version == "1.2" and hasattr(sys.stdout, "buffer"):
+        sys.stdout.buffer.write(output.encode("utf-8"))
+    else:
+        sys.stdout.write(output)
     return 0
 
 
@@ -130,9 +134,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
         doc = load(path, tolerant=args.tolerant)
         for correction in doc.corrections:
             print(
-                _format_issue(
-                    path, correction.line, correction.category, correction.detail(), ""
-                ),
+                _format_issue(path, correction.line, correction.category, correction.detail(), ""),
                 file=sys.stderr,
             )
     else:
@@ -189,7 +191,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cliff-format",
-        description="CLIFF 1.0 / 1.1 Python parser, serializer, validator and converter",
+        description="CLIFF 1.0 / 1.1 / 1.2 Python parser, serializer, validator and converter",
         epilog=(
             "Strict parsing is the default: anything the specification rejects is an "
             "error. --tolerant applies the documented relaxations of CLIFF 1.1 "
@@ -215,7 +217,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser(
         "serialize",
         help="parse and print canonical CLIFF",
-        description="Parse a .cliff file and print canonical CLIFF 1.1.",
+        description="Parse a .cliff file and print canonical CLIFF.",
     )
     p.add_argument("path", type=Path)
     p.add_argument(
@@ -229,7 +231,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "version line to emit (default: the version the document declared, "
-            "or 1.1 for a newly built document)"
+            "or 1.2 for a newly built document)"
         ),
     )
     p.add_argument(

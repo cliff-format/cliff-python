@@ -19,11 +19,7 @@ from cliff_format import parse, parse_tolerant, serialize, validate
 from cliff_format.errors import CliffParseError, CliffValidationError
 
 HEADER = (
-    "CLIFF 1.1\n"
-    "namespace: demo\n"
-    "clan: settings\n"
-    "source-language: en-US\n"
-    "target-language: zh-CN\n"
+    "CLIFF 1.1\nnamespace: demo\nclan: settings\nsource-language: en-US\ntarget-language: zh-CN\n"
 )
 
 ENTRY = '<Resolution>\nsource: "S"\nstatus: initial\n'
@@ -61,10 +57,14 @@ def test_bare_emotion_becomes_a_one_item_list() -> None:
 
 
 def test_bare_dependency_becomes_a_one_item_list() -> None:
-    text = HEADER.replace(
-        "target-language: zh-CN\n",
-        'target-language: zh-CN\ndependency: "../shared/terms.zh-CN.cliff"\n',
-    ) + "\n[Video]\ntype: label\n\n" + ENTRY
+    text = (
+        HEADER.replace(
+            "target-language: zh-CN\n",
+            'target-language: zh-CN\ndependency: "../shared/terms.zh-CN.cliff"\n',
+        )
+        + "\n[Video]\ntype: label\n\n"
+        + ENTRY
+    )
     assert_strict_rejects(text)
     parsed, corrections = parse_tolerant(text)
     assert parsed.header.dependency == ["../shared/terms.zh-CN.cliff"]
@@ -87,7 +87,7 @@ def test_bare_comma_series_becomes_a_multi_item_list() -> None:
 
 
 def test_nested_list_is_refused() -> None:
-    text = document("reference: [[\"a\"], [\"b\"]]\n")
+    text = document('reference: [["a"], ["b"]]\n')
     assert_strict_rejects(text)
     with pytest.raises(CliffParseError):
         parse_tolerant(text)
@@ -309,7 +309,7 @@ def test_normalization_collision_is_also_disambiguated() -> None:
         'source: "A"\nstatus: initial\n',
         '\n<Save & Load>\nsource: "B"\nstatus: initial\n'
         '\n<Save/Load>\nsource: "C"\nstatus: initial\n',
-        entry='<Resolution>\n',
+        entry="<Resolution>\n",
     )
     parsed, corrections = parse_tolerant(text)
     assert [e.id for e in parsed.groups[0].entries] == [
@@ -351,6 +351,8 @@ def test_duplicate_section_is_disambiguated() -> None:
 )
 def test_version_line_spelling_is_tolerated(line: str, expected: str) -> None:
     text = line + "\n" + HEADER[len("CLIFF 1.1\n") :] + "\n[Video]\ntype: label\n\n" + ENTRY
+    if expected == "1.0":
+        text = text.replace("[Video]", "[video]").replace("<Resolution>", "<resolution>")
     assert_strict_rejects(text)
     parsed, corrections = parse_tolerant(text)
     assert parsed.spec_version == expected
@@ -368,7 +370,7 @@ def test_version_line_trailing_whitespace_is_already_tolerated() -> None:
 
 def test_version_line_is_not_guessed_from_content() -> None:
     with pytest.raises(CliffParseError, match="unsupported CLIFF version"):
-        parse(document("").replace("CLIFF 1.1", "CLIFF 1.2"), tolerant=True)
+        parse(document("").replace("CLIFF 1.1", "CLIFF 1.3"), tolerant=True)
     with pytest.raises(CliffParseError, match="unsupported CLIFF version"):
         parse(document("").replace("CLIFF 1.1", "CLIFF 2.0"), tolerant=True)
 
@@ -403,9 +405,11 @@ def test_quoted_key_works_with_the_equals_separator() -> None:
 
 
 def test_quoted_key_is_read_in_header_scope() -> None:
-    text = HEADER.replace(
-        "target-language: zh-CN\n", 'target-language: zh-CN\n"title": "T"\n'
-    ) + "\n[Video]\ntype: label\n\n" + ENTRY
+    text = (
+        HEADER.replace("target-language: zh-CN\n", 'target-language: zh-CN\n"title": "T"\n')
+        + "\n[Video]\ntype: label\n\n"
+        + ENTRY
+    )
     assert_strict_rejects(text)
     parsed, corrections = parse_tolerant(text)
     assert parsed.header.title == "T"
@@ -482,7 +486,7 @@ def test_unbalanced_icu_is_not_repaired() -> None:
 def test_status_target_contradiction_is_not_repaired() -> None:
     """Only the failing half of the status/target rule is reported."""
     # reviewed without a target: the contradiction exists and is reported.
-    missing = document('status: reviewed\n', entry='<A>\nsource: "S"\n')
+    missing = document("status: reviewed\n", entry='<A>\nsource: "S"\n')
     with pytest.raises(CliffValidationError) as excinfo:
         parse_tolerant(missing)
     assert any("requires a target" in issue.message for issue in excinfo.value.issues)
@@ -492,11 +496,7 @@ def test_status_target_contradiction_is_not_repaired() -> None:
     parsed, _ = parse_tolerant(contradiction)
     serialized = serialize(parsed)
     assert 'target: "t"' in serialized
-    errors = [
-        i.message
-        for i in validate(serialized)
-        if i.category not in ("warning", "extension")
-    ]
+    errors = [i.message for i in validate(serialized) if i.category not in ("warning", "extension")]
     assert errors == []
 
     # initial with a target: a warning, never a silent fix.
@@ -521,13 +521,13 @@ def test_unknown_non_extension_key_is_an_error() -> None:
 
 
 def test_validate_tolerant_returns_issues_instead_of_raising() -> None:
-    text = document('target: "t"\n', entry='<A>\n')
+    text = document('target: "t"\n', entry="<A>\n")
     issues = validate(text, tolerant=True)
     assert any(issue.category == "semantic" for issue in issues)
 
 
 def test_validate_tolerant_reports_corrections() -> None:
-    text = document('emotion: objective\n')
+    text = document("emotion: objective\n")
     issues = validate(text, tolerant=True)
     assert any(issue.category == "correction" for issue in issues)
 
@@ -539,7 +539,7 @@ def test_tolerant_output_is_strict_valid_and_idempotent() -> None:
     text = document(
         'target: "a"\n',
         'target: "b"\n',
-        'emotion: calm, neutral\n',
+        "emotion: calm, neutral\n",
         "",
         entry='<Save & Load>\nsource: "S"\nstatus: "final"\nreference: "src/a.cpp:1"\n',
     )
