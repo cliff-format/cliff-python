@@ -49,6 +49,8 @@ class Entry:
     reference: list[str] = field(default_factory=list)
     reviewer: str | None = None
     extensions: dict[str, str] = field(default_factory=dict)
+    # Locations are parser diagnostics, not serialized translation data.
+    field_lines: dict[str, int] = field(default_factory=dict, init=False, repr=False, compare=False)
 
 
 @dataclass

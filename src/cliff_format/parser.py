@@ -1345,6 +1345,9 @@ def parse(
             container = current_group
             scope = "group"
 
+        if isinstance(container, Entry) and key in {"source", "target", "context", "reviewer"}:
+            container.field_lines.setdefault(key, idx)
+
         seen = (
             seen_header
             if scope == "header"
