@@ -220,6 +220,19 @@ format's own documented metadata channel — never through an invented one:
 Because formats without a group level cannot express inheritance, the exporters fold the group
 values into each entry (the effective context, type, emotion and max-width) so nothing is lost.
 
+Fluent and Android use `cliff-json:` in place of `cliff:` for metadata values
+that need quoting. Each such value is one JSON string. Android encodes unsafe
+hyphens in this string as `\u002d` so XML comments never contain `--` or end
+in a hyphen. Ordinary values retain the original comment convention.
+
+The Fluent exporter treats CLIFF text as literal content. It uses a single
+[quoted placeable](https://projectfluent.org/fluent/guide/special.html)
+to preserve line breaks, outer whitespace and braces. The importer decodes
+the whole literal without evaluating mixed expressions. When passing through
+existing single-line Fluent expressions, use `to_fluent(doc, preserve_patterns=True)`.
+This option assumes the caller supplies valid Fluent patterns. The converter
+does not translate ICU expressions into executable Fluent logic.
+
 The reverse direction is deliberately conservative. An importer reads only the metadata the source
 format actually defines: namespaced `cliff:` entries become CLIFF attributes, an ordinary comment
 becomes `context`, and everything else falls back to a documented default (`type: sentence`,
