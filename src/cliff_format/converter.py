@@ -53,6 +53,8 @@ def _split_pipe(value: str | None) -> list[str]:
 # CLIFF-specific attributes, so those attributes travel through each format's
 # own official metadata channel under a namespaced key.
 CLIFF_META_PREFIX = "cliff:"
+_JSON_META_PREFIX = "cliff-json:"
+_BREAKS = re.compile(r"[\x00-\x1f\x85\u2028\u2029]")
 CLIFF_META_KEYS = (
     "source",
     "type",
@@ -102,13 +104,38 @@ def _entry_metadata(
     return meta
 
 
-def _split_meta_line(text: str) -> tuple[str, str] | None:
+def _flat_comment(key: str, value: str, *, android: bool) -> str:
+    """Keep simple comments readable. Quote values that would lose information."""
+    separator = ": " if android else " = "
+    ambiguous = key == "context" and value.startswith((CLIFF_META_PREFIX, _JSON_META_PREFIX))
+    unsafe_xml = android and ("--" in value or value.endswith("-"))
+    if ambiguous or unsafe_xml or value != value.strip() or _BREAKS.search(value):
+        quoted = json.dumps(value, ensure_ascii=False)
+        quoted = _BREAKS.sub(lambda m: f"\\u{ord(m[0]):04x}", quoted)
+        if unsafe_xml:
+            quoted = quoted.replace("-", r"\u002d")
+        return f"{_JSON_META_PREFIX}{key}{separator}{quoted}"
+    return value if key == "context" else f"{CLIFF_META_PREFIX}{key}{separator}{value}"
+
+
+def _split_meta_line(text: str, *, quoted: bool = False) -> tuple[str, str] | None:
     """Split a namespaced metadata line into its CLIFF key and value.
 
     Returns None for any other text, which callers treat as free-form context
     rather than as structured metadata.
     """
     stripped = text.strip()
+    if quoted and stripped.startswith(_JSON_META_PREFIX):
+        name, _, payload = stripped[len(_JSON_META_PREFIX) :].partition(" ")
+        key = name.removesuffix(":")
+        if key in CLIFF_META_KEYS:
+            try:
+                decoded = json.loads(payload.removeprefix("= "))
+            except json.JSONDecodeError as exc:
+                raise CliffError(f"invalid quoted metadata for {key}") from exc
+            if not isinstance(decoded, str):
+                raise CliffError(f"expected quoted metadata for {key}")
+            return key, decoded
     if not stripped.startswith(CLIFF_META_PREFIX):
         return None
     body = stripped[len(CLIFF_META_PREFIX) :]
@@ -152,21 +179,23 @@ def _entry_from_metadata(
     )
 
 
-def _metadata_comment(meta: dict[str, str]) -> str:
+def _metadata_comment(meta: dict[str, str], *, android: bool = False) -> str:
     """Render entry metadata as the comment body a flat format carries."""
     lines = []
     context = meta.get("context")
     if context:
-        lines.append(context)
+        lines.append(_flat_comment("context", context, android=True) if android else context)
     lines.extend(
-        f"{CLIFF_META_PREFIX}{key}: {value}"
+        _flat_comment(key, value, android=True) if android else f"{CLIFF_META_PREFIX}{key}: {value}"
         for key, value in meta.items()
         if key != "context"
     )
     return "\n".join(lines)
 
 
-def _read_metadata_comment(body: str) -> tuple[dict[str, str], list[str]]:
+def _read_metadata_comment(
+    body: str, *, android: bool = False
+) -> tuple[dict[str, str], list[str]]:
     """Split a comment body into CLIFF metadata and free-form context lines."""
     meta: dict[str, str] = {}
     context_lines: list[str] = []
@@ -174,7 +203,7 @@ def _read_metadata_comment(body: str) -> tuple[dict[str, str], list[str]]:
         line = raw.strip()
         if not line:
             continue
-        pair = _split_meta_line(line)
+        pair = _split_meta_line(line, quoted=android)
         if pair is not None:
             meta[pair[0]] = pair[1]
         else:
@@ -581,13 +610,40 @@ def from_yaml(text: str) -> CliffDocument:
     return from_plain_yaml(text)
 
 
-def to_fluent(document: CliffDocument) -> str:
+def _fluent_value(value: str, *, preserve_patterns: bool) -> str:
+    """Use a single Fluent string literal when raw pattern text is ambiguous."""
+    if (
+        value
+        and value == value.strip()
+        and not _BREAKS.search(value)
+        and (preserve_patterns or not ("{" in value or "}" in value))
+    ):
+        return value
+    # Fluent supports escaped backslashes, quotes and Unicode escapes, but no \n.
+    quoted = value.replace("\\", "\\\\").replace('"', '\\"')
+    quoted = _BREAKS.sub(lambda m: f"\\u{ord(m[0]):04X}", quoted)
+    return '{"' + quoted + '"}'
+
+
+_FTL_LITERAL = re.compile(r'\{\s*("(?:[^"\\]|\\(?:["\\]|u[0-9a-fA-F]{4}))*")\s*\}')
+
+
+def _read_fluent_value(value: str) -> str | None:
+    # Only decode a whole literal placeable. Never evaluate arbitrary expressions.
+    literal = _FTL_LITERAL.fullmatch(value)
+    if literal is None:
+        return value or None
+    return json.loads(literal[1])
+
+
+def to_fluent(document: CliffDocument, *, preserve_patterns: bool = False) -> str:
     """Serialize a CliffDocument to Fluent (.ftl) text.
 
     Fluent has exactly one metadata channel: the comment attached to a message.
     Attributes are translatable content, not metadata, so CLIFF attributes are
     written as namespaced comment lines above the message and the message value
-    holds the translation.
+    holds the translation. By default content is literal text. Use preserve_patterns
+    only for existing single-line pattern syntax that should pass through verbatim.
     """
     lines: list[str] = []
     for group in document.groups:
@@ -595,10 +651,12 @@ def to_fluent(document: CliffDocument) -> str:
             meta = _entry_metadata(group, entry, include_source=True)
             context = meta.pop("context", None)
             if context:
-                lines.append(f"# {context}")
+                lines.append("# " + _flat_comment("context", context, android=False))
             for key, value in meta.items():
-                lines.append(f"# {CLIFF_META_PREFIX}{key} = {value}")
-            lines.append(f"{entry.id} = {entry.target or entry.source or ''}")
+                lines.append("# " + _flat_comment(key, value, android=False))
+            value = entry.target or entry.source or ""
+            pattern = _fluent_value(value, preserve_patterns=preserve_patterns)
+            lines.append(f"{entry.id} = {pattern}")
             lines.append("")
     return "\n".join(lines) + "\n" if lines else "\n"
 
@@ -635,7 +693,7 @@ def from_fluent(text: str, *, clan: str = "imported") -> CliffDocument:
             continue
         if line.startswith("#"):
             body = line[1:].strip()
-            pair = _split_meta_line(body)
+            pair = _split_meta_line(body, quoted=True)
             if pair is not None:
                 meta[pair[0]] = pair[1]
             elif body:
@@ -650,7 +708,7 @@ def from_fluent(text: str, *, clan: str = "imported") -> CliffDocument:
         entry = _entry_from_metadata(
             _unique_id(seen_ids, group.path, entry_id),
             meta,
-            text=value.strip() or None,
+            text=_read_fluent_value(value.strip()),
             context_lines=context_lines,
             fallback_source=message_id.strip(),
         )
@@ -672,13 +730,13 @@ def to_android_strings(document: CliffDocument) -> str:
     for group in document.groups:
         for entry in group.entries:
             meta = _entry_metadata(group, entry, include_source=True)
-            comment = _metadata_comment(meta)
+            comment = _metadata_comment(meta, android=True)
             if comment:
                 root.append(ET.Comment(comment))
             item = ET.SubElement(root, "string", {"name": entry.id})
             item.text = entry.target or entry.source or ""
     ET.indent(root, space="    ")
-    xml = ET.tostring(root, encoding="unicode")
+    xml = ET.tostring(root, encoding="unicode").replace("\r", "&#13;")
     return '<?xml version="1.0" encoding="utf-8"?>\n' + xml + "\n"
 
 
@@ -708,7 +766,7 @@ def from_android_strings(text: str, *, clan: str = "imported") -> CliffDocument:
     for node in root:
         if not isinstance(node.tag, str):
             # ElementTree models a comment as a callable tag.
-            meta, context_lines = _read_metadata_comment(node.text or "")
+            meta, context_lines = _read_metadata_comment(node.text or "", android=True)
             continue
         if node.tag != "string":
             continue
